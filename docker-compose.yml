@@ -395,6 +395,9 @@ services:
         condition: service_completed_successfully
       connect-init:
         condition: service_completed_successfully
+      # Бакет озера готов до первых записей; заодно `up --wait` не считает завершившийся minio-init сбоем.
+      minio-init:
+        condition: service_completed_successfully
     environment:
       # M1: harvester читает HARVESTER_DB_DSN (курсоры, ETag, бюджет живут в Postgres).
       HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
