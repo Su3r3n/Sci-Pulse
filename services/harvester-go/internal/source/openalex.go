@@ -26,15 +26,19 @@ type OpenAlexConfig struct {
 	APIKey       string
 	Email        string
 	SelectFields string
-	PerPage      int
-	DailyBudget  *int
-	Offline      bool
-	HTTPClient   *http.Client
-	Cache        cache.Store
-	Limiter      *ratelimit.TokenBucket
-	Budget       *ratelimit.BudgetTracker
-	Metrics      *metrics.Metrics
-	Logger       *slog.Logger
+	// Sort is the field works are ordered and filtered by: "publication_date" (default, works on
+	// the free plan) or "updated_date" (OpenAlex answers 403 "Plan upgrade required" without a
+	// Member+/Partner plan). The harvest cursor is that field of the last acknowledged work.
+	Sort        string
+	PerPage     int
+	DailyBudget *int
+	Offline     bool
+	HTTPClient  *http.Client
+	Cache       cache.Store
+	Limiter     *ratelimit.TokenBucket
+	Budget      *ratelimit.BudgetTracker
+	Metrics     *metrics.Metrics
+	Logger      *slog.Logger
 }
 
 // OpenAlexSource fetches scholarly works from the OpenAlex REST API.
@@ -48,6 +52,9 @@ func NewOpenAlexSource(cfg OpenAlexConfig) *OpenAlexSource {
 		cfg.BaseURL = defaultOpenAlexBaseURL
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
+	if cfg.Sort != "updated_date" {
+		cfg.Sort = "publication_date"
+	}
 	if cfg.PerPage <= 0 || cfg.PerPage > 200 {
 		cfg.PerPage = 100
 	}
@@ -68,7 +75,7 @@ func (s *OpenAlexSource) Name() string {
 	return "openalex"
 }
 
-// OrderedCursor reports that works are requested sorted by updated_date ascending.
+// OrderedCursor reports that works are requested sorted ascending by the cursor field (cfg.Sort).
 func (s *OpenAlexSource) OrderedCursor() bool {
 	return true
 }
@@ -82,8 +89,9 @@ type openAlexResponse struct {
 }
 
 type openAlexWorkMeta struct {
-	ID          string `json:"id"`
-	UpdatedDate string `json:"updated_date"`
+	ID              string `json:"id"`
+	UpdatedDate     string `json:"updated_date"`
+	PublicationDate string `json:"publication_date"`
 }
 
 type openAlexRateLimitResponse struct {
@@ -209,9 +217,10 @@ func (s *OpenAlexSource) fetchOnline(ctx context.Context, job Job, out chan<- Ra
 			// 429 and 5xx are failures of the pass, not the end of the result set.
 			snippet := s.errorSnippet(body)
 			if statusCode >= 400 && statusCode < 500 && statusCode != http.StatusTooManyRequests {
-				// A 4xx on the works query most often means the ordering (sort=updated_date:asc) or the
-				// from_updated_date filter was rejected. The ordered-cursor rule depends on both (R4).
-				s.cfg.Logger.Error("openalex rejected works query; verify sort=updated_date:asc and from_updated_date against the OpenAlex API",
+				// A 4xx on the works query most often means the ordering (sort=<field>:asc) or the
+				// from_<field> filter was rejected (updated_date needs a paid plan). The ordered-cursor
+				// rule depends on both (R4).
+				s.cfg.Logger.Error("openalex rejected works query; verify sort and from_ filter ("+s.cfg.Sort+") against the OpenAlex API and plan",
 					"status", statusCode, "url", redactURL(reqURL), "body", snippet)
 			} else {
 				s.cfg.Logger.Error("openalex non-200 status", "status", statusCode, "url", redactURL(reqURL))
@@ -304,14 +313,18 @@ func (s *OpenAlexSource) emitPage(ctx context.Context, page []byte, fetchedAt ti
 		if recID == "" {
 			recID = fmt.Sprintf("%s#%d", fallbackID, idx)
 		}
-		// The cursor is the work's own updated_date. The paging token is NOT a date and must
-		// never be stored as a harvest cursor.
+		// The cursor is the work's own date in the sort field. The paging token is NOT a date and
+		// must never be stored as a harvest cursor.
+		cursorValue := meta.PublicationDate
+		if s.cfg.Sort == "updated_date" {
+			cursorValue = meta.UpdatedDate
+		}
 		if sendErr := sendRecord(ctx, out, RawRecord{
 			Source:  "openalex",
 			ID:      recID,
 			Body:    rawItem,
 			Fetched: fetchedAt,
-			Cursor:  meta.UpdatedDate,
+			Cursor:  cursorValue,
 		}); sendErr != nil {
 			return "", emitted, sendErr
 		}
@@ -385,13 +398,13 @@ func (s *OpenAlexSource) buildWorksURL(job Job, cursor string) string {
 	q.Set("per_page", strconv.Itoa(s.cfg.PerPage))
 	q.Set("select", s.cfg.SelectFields)
 	q.Set("cursor", cursor)
-	// Ordering by updated_date makes the output monotone, so the runner may commit the
+	// Ordering by the cursor field makes the output monotone, so the runner may commit the
 	// cursor after each acknowledged batch without skipping unfetched works (§5.3).
-	q.Set("sort", "updated_date:asc")
+	q.Set("sort", s.cfg.Sort+":asc")
 
 	var filters []string
 	if strings.TrimSpace(job.Since) != "" {
-		filters = append(filters, "from_updated_date:"+strings.TrimSpace(job.Since))
+		filters = append(filters, "from_"+s.cfg.Sort+":"+strings.TrimSpace(job.Since))
 	}
 	if len(job.Topics) > 0 {
 		filters = append(filters, "topics.id:"+strings.Join(job.Topics, "|"))

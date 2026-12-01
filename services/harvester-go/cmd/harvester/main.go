@@ -45,6 +45,7 @@ type appConfig struct {
 	OpenAlexBaseURL     string  `env:"OPENALEX_BASE_URL" default:"https://api.openalex.org"`
 	OpenAlexAPIKey      string  `env:"OPENALEX_API_KEY"`
 	OpenAlexEmail       string  `env:"OPENALEX_EMAIL"`
+	OpenAlexSort        string  `env:"OPENALEX_SORT" default:"publication_date"` // updated_date needs a paid OpenAlex plan
 	OpenAlexDailyBudget int     `env:"OPENALEX_DAILY_BUDGET" default:"100000"`
 	OpenAlexRateLimit   float64 `env:"OPENALEX_RATE_LIMIT" default:"5"`
 
@@ -233,6 +234,7 @@ func buildSources(
 				BaseURL:     cfg.OpenAlexBaseURL,
 				APIKey:      cfg.OpenAlexAPIKey,
 				Email:       cfg.OpenAlexEmail,
+				Sort:        cfg.OpenAlexSort,
 				DailyBudget: dailyBudget,
 				Offline:     offline,
 				Cache:       diskCache,

@@ -40,7 +40,7 @@ func TestOpenAlexPaginationAndCache(t *testing.T) {
 				}
 				_, _ = w.Write([]byte(`{
 					"meta":{"count":2,"next_cursor":"c2"},
-					"results":[{"id":"https://openalex.org/W1","updated_date":"2026-11-10T10:00:00Z"}]
+					"results":[{"id":"https://openalex.org/W1","publication_date":"2026-11-10"}]
 				}`))
 				return
 			}
@@ -49,7 +49,7 @@ func TestOpenAlexPaginationAndCache(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{
 				"meta":{"count":2,"next_cursor":null},
-				"results":[{"id":"https://openalex.org/W2","updated_date":"2026-11-11T12:00:00Z"}]
+				"results":[{"id":"https://openalex.org/W2","publication_date":"2026-11-11"}]
 			}`))
 		default:
 			http.NotFound(w, r)
@@ -85,7 +85,7 @@ func TestOpenAlexPaginationAndCache(t *testing.T) {
 	if recs[0].ID != "https://openalex.org/W1" || recs[1].ID != "https://openalex.org/W2" {
 		t.Fatalf("unexpected record IDs: %+v", recs)
 	}
-	if recs[1].Cursor != "2026-11-11T12:00:00Z" {
+	if recs[1].Cursor != "2026-11-11" {
 		t.Fatalf("unexpected cursor on record 2: %q", recs[1].Cursor)
 	}
 
@@ -145,10 +145,10 @@ func collectRecords(t *testing.T, ch <-chan RawRecord) []RawRecord {
 	return out
 }
 
-func TestOpenAlexRequestsSortedByUpdatedDate(t *testing.T) {
+func TestOpenAlexRequestsSortedByPublicationDate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("sort"); got != "updated_date:asc" {
-			t.Errorf("sort = %q, want updated_date:asc", got)
+		if got := r.URL.Query().Get("sort"); got != "publication_date:asc" {
+			t.Errorf("sort = %q, want publication_date:asc", got)
 		}
 		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[]}`))
 	}))
@@ -169,7 +169,7 @@ func TestOpenAlexHTTP5xxIsTerminalAndMasksAPIKey(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
-			_, _ = w.Write([]byte(`{"meta":{"next_cursor":"c2"},"results":[{"id":"https://openalex.org/W1","updated_date":"2026-11-10"}]}`))
+			_, _ = w.Write([]byte(`{"meta":{"next_cursor":"c2"},"results":[{"id":"https://openalex.org/W1","publication_date":"2026-11-10"}]}`))
 			return
 		}
 		w.WriteHeader(http.StatusInternalServerError)
@@ -240,7 +240,7 @@ func TestOpenAlexBrokenItemDoesNotStopPagination(t *testing.T) {
 			_, _ = w.Write([]byte(`{"meta":{"next_cursor":"c2"},"results":["bad-1","bad-2"]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[{"id":"https://openalex.org/W3","updated_date":"2026-11-12"}]}`))
+		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[{"id":"https://openalex.org/W3","publication_date":"2026-11-12"}]}`))
 	}))
 	defer srv.Close()
 
@@ -297,4 +297,38 @@ func TestOpenAlexHTTP400ErrorCarriesBodyWithoutKey(t *testing.T) {
 	if strings.Contains(msg, "super-secret") {
 		t.Fatalf("error leaks the API key: %v", msg)
 	}
+}
+
+func TestOpenAlexPaidPlanSortsByUpdatedDateAndUsesItAsCursor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("sort"); got != "updated_date:asc" {
+			t.Errorf("sort = %q, want updated_date:asc", got)
+		}
+		if got := r.URL.Query().Get("filter"); got != "from_updated_date:2026-11-01" {
+			t.Errorf("filter = %q, want from_updated_date:2026-11-01", got)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[{"id":"https://openalex.org/W1","publication_date":"2020-01-01","updated_date":"2026-11-20"}]}`))
+	}))
+	defer srv.Close()
+
+	src := NewOpenAlexSource(OpenAlexConfig{BaseURL: srv.URL, Sort: "updated_date", Metrics: metrics.New(prometheus.NewRegistry())})
+	ch, _ := src.Fetch(context.Background(), Job{Since: "2026-11-01"})
+	recs := collectRecords(t, ch)
+	if len(recs) != 1 || recs[0].Cursor != "2026-11-20" {
+		t.Fatalf("cursor must be updated_date on the paid plan, got %+v", recs)
+	}
+}
+
+func TestOpenAlexFreePlanFiltersByPublicationDate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("filter"); got != "from_publication_date:2026-11-01" {
+			t.Errorf("filter = %q, want from_publication_date:2026-11-01", got)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[]}`))
+	}))
+	defer srv.Close()
+
+	src := NewOpenAlexSource(OpenAlexConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	ch, _ := src.Fetch(context.Background(), Job{Since: "2026-11-01"})
+	collectRecords(t, ch)
 }
