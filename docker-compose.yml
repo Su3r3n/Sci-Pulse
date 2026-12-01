@@ -383,6 +383,9 @@ services:
     profiles: ["core"]
     restart: unless-stopped
     mem_limit: 128m
+    # Демо по умолчанию читает только фикстуры data/cache (без обхода живого arXiv/OpenAlex).
+    # Онлайн-сбор: HARVESTER_MODE=run в .env (нужны HARVESTER_POLL_INTERVAL и, для платного плана, OPENALEX_SORT).
+    command: ["${HARVESTER_MODE:---offline}"]
     networks: [scipulse]
     ports:
       - "127.0.0.1:8082:8082"
@@ -406,6 +409,8 @@ services:
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
       OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
+      OPENALEX_SORT: ${OPENALEX_SORT:-publication_date}   # updated_date работает только на платном плане OpenAlex
+      HARVESTER_POLL_INTERVAL: ${HARVESTER_POLL_INTERVAL:-24h}
     volumes:
       - ./data/cache:/app/data/cache
     healthcheck:
