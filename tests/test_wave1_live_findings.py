@@ -122,3 +122,14 @@ def test_jvm_services_have_memory_headroom(service: str, observed_mib: int) -> N
         f"{service}: mem_limit {limit:.0f} MiB, observed {observed_mib} MiB "
         f"(>{observed_mib / limit:.0%}); raise mem_limit or lower the heap"
     )
+
+
+def test_grafana_ro_can_set_query_settings_but_only_has_select():
+    """Живая находка: Grafana-плагин задаёт max_execution_time, при readonly=1 ClickHouse отвечает code 164."""
+    sql = (REPO_ROOT / "platform" / "clickhouse" / "00_users.sql").read_text(encoding="utf-8")
+    grafana_block = sql.split("CREATE USER IF NOT EXISTS spark_writer")[0]
+    code = "\n".join(l for l in grafana_block.splitlines() if not l.lstrip().startswith("--"))  # без комментариев
+    assert "SETTINGS readonly = 2" in code and "SETTINGS readonly = 1" not in code
+    assert "ALTER USER grafana_ro SETTINGS readonly = 2" in grafana_block  # чинит и уже созданного пользователя
+    grants = [l for l in grafana_block.splitlines() if l.startswith("GRANT") and "grafana_ro" in l]
+    assert grants and all(l.startswith("GRANT SELECT ON") for l in grants), "grafana_ro must keep SELECT-only grants"
