@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,17 @@ import (
 	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/ratelimit"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/registry"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/runner"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/scheduler"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/sink"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
 )
+
+// knownSources are the names accepted by --sources. buildSources implements a subset for now; the
+// others fail the run with "unsupported source" until their source lands.
+var knownSources = []string{"openalex", "arxiv", "inspire", "github", "gharchive", "zenodo"}
 
 type appConfig struct {
 	KafkaBrokers         string        `env:"KAFKA_BROKERS" default:"kafka:9092"`
@@ -76,12 +83,22 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("harvester", flag.ContinueOnError)
 	once := fs.Bool("once", false, "run a single harvest pass and exit")
 	offline := fs.Bool("offline", false, "read cached payloads from data/cache without network calls")
-	sourcesFlag := fs.String("sources", "openalex,arxiv", "comma-separated list of enabled sources")
+	sourcesFlag := fs.String("sources", "openalex,arxiv", "comma-separated list of enabled sources: "+strings.Join(knownSources, ","))
+	untilFlag := fs.String("until", "", "RFC3339 time; with --once a source whose every cursor reached it is skipped (ignored with --offline)")
+	lockWait := fs.Duration("lock-wait", 40*time.Minute, "how long a batch waits for its source lock before the run fails")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *once {
 		mode = "once"
+	}
+	enabledNames, err := parseSources(*sourcesFlag)
+	if err != nil {
+		return err
+	}
+	until, err := parseUntil(*untilFlag)
+	if err != nil {
+		return err
 	}
 
 	var cfg appConfig
@@ -104,6 +121,7 @@ func run(args []string) error {
 	var (
 		store  state.Store
 		pgPool *pgxpool.Pool
+		locker state.Locker = state.NewMemoryLocker()
 	)
 	if cfg.DatabaseDSN == "" && !*offline {
 		// Cursors, ETags and the API budget must survive container restarts (§5.4).
@@ -122,6 +140,7 @@ func run(args []string) error {
 			return fmt.Errorf("migrate harvester db: %w", err)
 		}
 		store = pgStore
+		locker = state.NewPostgresLocker(pgPool)
 	} else {
 		store = state.NewMemoryStore()
 	}
@@ -165,11 +184,14 @@ func run(args []string) error {
 		}
 	}()
 
-	diskCache := cache.NewDiskCache(cfg.CacheDir)
+	// Live payloads go to <cache>/live; offline runs read only the top level of <cache>/<source> (C7).
+	sourceCache := cache.Store(cache.NewDiskCache(cfg.CacheDir))
+	if !*offline {
+		sourceCache = cache.NewDiskCache(cache.LiveDir(cfg.CacheDir))
+	}
 	budgetTracker := ratelimit.NewBudgetTracker(store)
 
-	enabledNames := splitCSV(*sourcesFlag)
-	sources, err := buildSources(enabledNames, cfg, diskCache, budgetTracker, m, logger, *offline)
+	sources, err := buildSources(enabledNames, cfg, sourceCache, budgetTracker, m, logger, *offline)
 	if err != nil {
 		return err
 	}
@@ -177,11 +199,45 @@ func run(args []string) error {
 		logger.Warn("schema pre-registration warning (will retry per record)", "error", err)
 	}
 
+	// The registry snapshot drives the jobs. Offline runs never read it: a project job would replay the
+	// whole offline cache under its own scope, multiplying the fixtures.
+	registryStore := registry.NewStore()
+	var registryReader *registry.Reader
+	if !*offline {
+		codec := avro.NewCodec(srClient)
+		decode := func(ctx context.Context, wire []byte, target any) error {
+			_, err := codec.Decode(ctx, wire, target)
+			return err
+		}
+		registryReader, err = registry.NewReader(brokers, registryStore, decode, logger)
+		if err != nil {
+			return fmt.Errorf("init registry reader: %w", err)
+		}
+		defer registryReader.Close()
+	}
+	jobs := func() map[string][]source.Job {
+		var snap registry.Snapshot
+		if registryReader != nil {
+			snap = registryStore.Snapshot()
+		}
+		counts := map[string]int{}
+		for _, p := range snap.Projects {
+			counts[p.Status]++
+		}
+		m.SetRegistryProjects("active", counts["active"])
+		m.SetRegistryProjects("paused", counts["paused"])
+		return scheduler.BySource(scheduler.Build(snap, enabledNames))
+	}
+
 	r := runner.New(sources, nil, store, kafkaSink, m, logger, runner.Config{
 		BatchSize:    cfg.BatchSize,
 		DrainTimeout: cfg.DrainTimeout,
 		PollInterval: cfg.PollInterval,
 		Offline:      *offline,
+		Jobs:         jobs,
+		Locker:       locker,
+		LockWait:     *lockWait,
+		Until:        until,
 	})
 
 	logger.Info("harvester starting",
@@ -191,6 +247,11 @@ func run(args []string) error {
 		"metrics_addr", cfg.MetricsAddr)
 
 	if mode == "once" {
+		if registryReader != nil {
+			if err := registryReader.CatchUp(rootCtx, 2*time.Second, 5*time.Minute); err != nil {
+				return fmt.Errorf("load registry snapshot: %w", err)
+			}
+		}
 		if err := r.RunOnce(rootCtx); err != nil {
 			return fmt.Errorf("once pass failed: %w", err)
 		}
@@ -198,9 +259,22 @@ func run(args []string) error {
 		return nil
 	}
 
+	readerDone := make(chan struct{})
+	if registryReader != nil {
+		go func() {
+			defer close(readerDone)
+			if err := registryReader.Run(rootCtx); err != nil {
+				logger.Error("registry reader stopped", "error", err)
+			}
+		}()
+	} else {
+		close(readerDone)
+	}
+
 	if err := r.RunDaemon(rootCtx); err != nil {
 		return fmt.Errorf("daemon shutdown error: %w", err)
 	}
+	<-readerDone
 	select {
 	case err := <-obsErrCh:
 		if err != nil {
@@ -210,6 +284,32 @@ func run(args []string) error {
 	}
 	logger.Info("harvester exited cleanly")
 	return nil
+}
+
+// parseSources splits and validates the --sources list. An unknown name is an error.
+func parseSources(raw string) ([]string, error) {
+	names := splitCSV(raw)
+	if len(names) == 0 {
+		return nil, errors.New("--sources is empty")
+	}
+	for _, name := range names {
+		if !slices.Contains(knownSources, name) {
+			return nil, fmt.Errorf("unknown source %q (expected one of %s)", name, strings.Join(knownSources, ","))
+		}
+	}
+	return names, nil
+}
+
+// parseUntil parses the RFC3339 value of --until. An empty value means no bound.
+func parseUntil(raw string) (time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--until must be RFC3339: %w", err)
+	}
+	return t.UTC(), nil
 }
 
 func buildSources(

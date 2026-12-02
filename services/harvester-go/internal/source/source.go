@@ -14,6 +14,7 @@ type Source interface {
 
 // Job describes a unit of harvest work (by project or general topics).
 type Job struct {
+	Source   string   // source the job belongs to; set by scheduler.Build, empty means "any"
 	Project  string   // slug from registry; empty for general topics
 	Topics   []string // topics or OAI-PMH sets
 	Keywords []string // search keywords

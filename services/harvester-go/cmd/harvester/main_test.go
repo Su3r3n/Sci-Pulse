@@ -129,3 +129,40 @@ func TestRunRequiresStateDatabaseOutsideOffline(t *testing.T) {
 		t.Fatalf("expected a hard error without a state DSN outside --offline, got %v", err)
 	}
 }
+
+func TestParseSourcesAcceptsKnownNamesOnly(t *testing.T) {
+	got, err := parseSources(" openalex, arxiv ,inspire,github,gharchive,zenodo")
+	if err != nil {
+		t.Fatalf("known sources rejected: %v", err)
+	}
+	if len(got) != 6 || got[0] != "openalex" || got[5] != "zenodo" {
+		t.Fatalf("unexpected parse: %v", got)
+	}
+	for _, bad := range []string{"openalex,unknown", "", " , "} {
+		if _, err := parseSources(bad); err == nil {
+			t.Errorf("parseSources(%q) must fail", bad)
+		}
+	}
+}
+
+func TestParseUntil(t *testing.T) {
+	got, err := parseUntil("2026-12-02T03:00:00+03:00")
+	if err != nil {
+		t.Fatalf("valid RFC3339 rejected: %v", err)
+	}
+	if !got.Equal(time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)) || got.Location() != time.UTC {
+		t.Fatalf("want the instant in UTC, got %v", got)
+	}
+	if zero, err := parseUntil("  "); err != nil || !zero.IsZero() {
+		t.Fatalf("empty --until means no bound: %v %v", zero, err)
+	}
+	if _, err := parseUntil("2026-12-02"); err == nil {
+		t.Fatal("a date without time is not RFC3339")
+	}
+}
+
+func TestRunRejectsUnknownSourceBeforeConnecting(t *testing.T) {
+	if err := run([]string{"--sources", "openalex,nope", "--offline"}); err == nil {
+		t.Fatal("unknown source must fail the run")
+	}
+}

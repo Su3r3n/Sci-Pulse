@@ -16,6 +16,19 @@ import (
 	"time"
 )
 
+// LiveDirName is the sub-folder of the cache root that receives payloads fetched from the network.
+// Offline runs read only the files directly under <root>/<source>, so live payloads never leak
+// into the offline fixtures (cache duty of Wave 1, C7).
+const LiveDirName = "live"
+
+// LiveDir returns the cache root for live writes: <baseDir>/live.
+func LiveDir(baseDir string) string {
+	if baseDir == "" {
+		baseDir = filepath.Join("data", "cache")
+	}
+	return filepath.Join(baseDir, LiveDirName)
+}
+
 // Entry wraps a cached HTTP response in a JSON envelope stored in <sha256>.json.gz.
 type Entry struct {
 	Key       string    `json:"key"`
@@ -126,6 +139,7 @@ func (c *DiskCache) Get(source, key string) ([]byte, bool, error) {
 
 // List returns all cached payloads for a source in deterministic filename order.
 // It supports both envelope-wrapped .json.gz files and raw .json/.xml(.gz) fixture files.
+// Only regular files directly under <baseDir>/<source> are read: sub-folders (such as live/) are skipped.
 func (c *DiskCache) List(source string) ([][]byte, error) {
 	dir := filepath.Join(c.baseDir, sanitizeSource(source))
 	entries, err := os.ReadDir(dir)

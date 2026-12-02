@@ -16,10 +16,15 @@ import (
 )
 
 const (
-	defaultBatchSize    = 100
-	defaultDrainTimeout = 15 * time.Second
-	defaultPollInterval = 1 * time.Minute
+	defaultBatchSize      = 100
+	defaultDrainTimeout   = 15 * time.Second
+	defaultPollInterval   = 1 * time.Minute
+	defaultReloadInterval = 30 * time.Second
+	defaultLockRetry      = 5 * time.Second
 )
+
+// ErrLockTimeout is returned when a source lock is not acquired within Config.LockWait.
+var ErrLockTimeout = errors.New("source lock not acquired")
 
 // Config controls Runner execution and graceful drain behavior.
 type Config struct {
@@ -30,6 +35,21 @@ type Config struct {
 	// Offline replays cached fixtures. Their cursors (for example datestamp 2024-06-01) must never
 	// reach the production harvest_cursors table, so no cursor is saved in this mode (R6).
 	Offline bool
+
+	// Jobs, when set, supplies the jobs of every source before each pass (the registry snapshot).
+	// It replaces the static jobs given to New. A source without jobs runs its general job.
+	Jobs func() map[string][]source.Job
+	// ReloadInterval is how often the daemon re-reads Jobs and looks for due work (default 30s),
+	// so a project added to the registry is collected within about this interval.
+	ReloadInterval time.Duration
+	// Locker serialises batches per source across processes (daemon, --once). Nil disables locking.
+	Locker state.Locker
+	// LockWait bounds how long a batch waits for its source lock; LockRetry is the pause between attempts.
+	LockWait  time.Duration
+	LockRetry time.Duration
+	// Until, when non-zero, makes RunOnce skip a source whose every cursor scope has last_success_at >= Until.
+	// Ignored in offline mode (R6).
+	Until time.Time
 }
 
 // Runner orchestrates fetching from Sources, running the pipeline, producing to Sink,
@@ -63,6 +83,15 @@ func New(
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = defaultPollInterval
 	}
+	if cfg.ReloadInterval <= 0 {
+		cfg.ReloadInterval = defaultReloadInterval
+	}
+	if cfg.LockRetry <= 0 {
+		cfg.LockRetry = defaultLockRetry
+	}
+	if cfg.Offline {
+		cfg.Until = time.Time{}
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
@@ -83,7 +112,8 @@ func New(
 	}
 }
 
-// RunOnce executes a single pass across all sources (one worker per source).
+// RunOnce executes a single pass across all sources (one worker per source). Each source's batch
+// runs under its source lock; with Config.Until set, a source already covered up to Until is skipped.
 func (r *Runner) RunOnce(ctx context.Context) error {
 	var (
 		wg   sync.WaitGroup
@@ -96,7 +126,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := r.runSourcePass(ctx, src); err != nil {
+			if err := r.runSourceOnce(ctx, src); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("source %s: %w", src.Name(), err))
 				mu.Unlock()
@@ -134,17 +164,22 @@ func (r *Runner) RunDaemon(ctx context.Context) error {
 }
 
 func (r *Runner) sourceWorkerLoop(ctx context.Context, src source.Source) {
+	// lastRun holds, per cursor scope, when this worker last finished the scope. A scope is due
+	// again after PollInterval; a scope that appears in the registry is due at once.
+	lastRun := make(map[string]time.Time)
+	wait := r.cfg.PollInterval
+	if r.cfg.ReloadInterval < wait {
+		wait = r.cfg.ReloadInterval
+	}
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := r.runSourcePass(ctx, src); err != nil && !errors.Is(err, context.Canceled) {
-			r.logger.Error("source pass failed", "source", src.Name(), "error", err)
-		}
+		r.runDueJobs(ctx, src, lastRun)
 		if ctx.Err() != nil {
 			return
 		}
-		timer := time.NewTimer(r.cfg.PollInterval)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -154,12 +189,125 @@ func (r *Runner) sourceWorkerLoop(ctx context.Context, src source.Source) {
 	}
 }
 
-func (r *Runner) runSourcePass(ctx context.Context, src source.Source) error {
-	jobs := r.jobs[src.Name()]
+// runDueJobs runs the jobs of src that are due, as one batch under the source lock.
+func (r *Runner) runDueJobs(ctx context.Context, src source.Source, lastRun map[string]time.Time) {
+	now := time.Now()
+	var due []source.Job
+	for _, job := range r.expandedJobs(src) {
+		if last, seen := lastRun[job.Scope()]; seen && now.Sub(last) < r.cfg.PollInterval {
+			continue
+		}
+		due = append(due, job)
+	}
+	if len(due) == 0 {
+		return
+	}
+
+	unlock, err := r.acquireLock(ctx, src.Name())
+	if err != nil {
+		if ctx.Err() == nil {
+			r.logger.Warn("source batch skipped", "source", src.Name(), "error", err)
+		}
+		return
+	}
+	defer unlock()
+
+	for _, job := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		err := r.runJob(ctx, src, job)
+		lastRun[job.Scope()] = time.Now()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			r.logger.Error("source pass failed", "source", src.Name(), "scope", job.Scope(), "error", err)
+		}
+	}
+}
+
+// runSourceOnce is one --once pass over src: lock, optional --until check, then every job.
+func (r *Runner) runSourceOnce(ctx context.Context, src source.Source) error {
+	jobs := r.expandedJobs(src)
+
+	unlock, err := r.acquireLock(ctx, src.Name())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if r.untilCovered(ctx, src, jobs) {
+		r.logger.Info("source skipped: already harvested until --until", "source", src.Name(), "until", r.cfg.Until)
+		return nil
+	}
+	return r.runJobs(ctx, src, jobs)
+}
+
+// untilCovered reports whether every scope of jobs has last_success_at >= Until. Any missing or older
+// scope, or a failed cursor read, means the source must run.
+func (r *Runner) untilCovered(ctx context.Context, src source.Source, jobs []source.Job) bool {
+	if r.cfg.Until.IsZero() || len(jobs) == 0 {
+		return false
+	}
+	for _, job := range jobs {
+		cur, ok, err := r.state.GetCursor(ctx, src.Name(), job.Scope())
+		if err != nil {
+			r.logger.Warn("cursor read failed, source will run", "source", src.Name(), "scope", job.Scope(), "error", err)
+			return false
+		}
+		if !ok || cur.LastSuccessAt == nil || cur.LastSuccessAt.Before(r.cfg.Until) {
+			return false
+		}
+	}
+	return true
+}
+
+// acquireLock takes the batch lock of source, retrying every LockRetry until LockWait is spent.
+// It returns the unlock function, or ErrLockTimeout. Without a Locker it returns a no-op unlock.
+func (r *Runner) acquireLock(ctx context.Context, source string) (func(), error) {
+	if r.cfg.Locker == nil {
+		return func() {}, nil
+	}
+	deadline := time.Now().Add(r.cfg.LockWait)
+	for {
+		unlock, ok, err := r.cfg.Locker.TryLock(ctx, source)
+		if err != nil {
+			return nil, fmt.Errorf("lock %s: %w", source, err)
+		}
+		if ok {
+			return unlock, nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("%w: %s within %s", ErrLockTimeout, source, r.cfg.LockWait)
+		}
+		wait := r.cfg.LockRetry
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+// jobsFor returns the current jobs of a source: from Config.Jobs when set, else the static jobs.
+func (r *Runner) jobsFor(name string) []source.Job {
+	if r.cfg.Jobs != nil {
+		return r.cfg.Jobs()[name]
+	}
+	return r.jobs[name]
+}
+
+// expandedJobs returns the current jobs of src with a general job when there are none and with
+// sources that split one job into several scopes (arXiv) already split.
+func (r *Runner) expandedJobs(src source.Source) []source.Job {
+	jobs := r.jobsFor(src.Name())
 	if len(jobs) == 0 {
 		jobs = []source.Job{{}}
 	}
-	// A source may split a job into several cursor scopes (arXiv: one scope per OAI set).
 	if splitter, ok := src.(source.JobSplitter); ok {
 		var expanded []source.Job
 		for _, job := range jobs {
@@ -167,8 +315,12 @@ func (r *Runner) runSourcePass(ctx context.Context, src source.Source) error {
 		}
 		jobs = expanded
 	}
+	return jobs
+}
 
-	// A failing scope does not stop the others; every failure is reported so --once exits with 1.
+// runJobs runs every job of src in order. A failing scope does not stop the others; every failure is
+// reported so --once exits with 1.
+func (r *Runner) runJobs(ctx context.Context, src source.Source, jobs []source.Job) error {
 	var errs []error
 	for _, job := range jobs {
 		if err := ctx.Err(); err != nil {
