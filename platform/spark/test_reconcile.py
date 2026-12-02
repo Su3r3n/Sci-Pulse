@@ -1,4 +1,5 @@
-"""Pure functions of reconcile.py: classify (tol in percent, tol=0 by default) and closed_hours."""
+"""Pure functions of reconcile.py: classify (tol in percent, tol=0 by default), closed_hours,
+the repair guard (check_repair_allowed) and the CLI exit code of usage errors."""
 
 from datetime import datetime
 
@@ -6,7 +7,7 @@ import pytest
 
 pytest.importorskip("pyspark")  # reconcile imports common, which imports pyspark
 
-from reconcile import classify, closed_hours  # noqa: E402
+from reconcile import RepairRefused, check_repair_allowed, classify, closed_hours, main  # noqa: E402
 
 
 def dt(text):
@@ -56,3 +57,25 @@ def test_closed_hours_unaligned_start_skips_partial_first_hour():
 def test_closed_hours_empty_cases():
     assert closed_hours(dt("2026-12-01 00:00"), dt("2026-12-01 03:00"), None) == []
     assert closed_hours(dt("2026-12-01 00:00"), dt("2026-12-01 03:00"), dt("2026-12-01 00:10")) == []
+
+
+def test_repair_refuses_open_hour():
+    hour = dt("2026-12-01 10:00")
+    # The hour ends at 11:00; it is closed only when the newest message is at least 15 minutes later.
+    with pytest.raises(RepairRefused, match="not closed"):
+        check_repair_allowed(hour, dt("2026-12-01 11:14"))
+    with pytest.raises(RepairRefused, match="not closed"):
+        check_repair_allowed(dt("2026-12-01 11:00"), dt("2026-12-01 11:30"))  # the current hour
+    check_repair_allowed(hour, dt("2026-12-01 11:15"))  # closed: no exception
+
+
+def test_repair_refuses_when_bronze_is_empty():
+    with pytest.raises(RepairRefused, match="no raw.papers"):
+        check_repair_allowed(dt("2026-12-01 10:00"), None)
+
+
+def test_usage_error_exits_with_one():
+    for argv in (["--window", "2026-12-01 00:00..2026-12-01 01:00", "--tolerance-pct", "-1"], ["--repair"], []):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 1

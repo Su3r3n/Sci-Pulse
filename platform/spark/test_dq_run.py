@@ -4,7 +4,7 @@ Pure check logic only (run_suite); no Iceberg and no ClickHouse. Uses the shared
 """
 
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -19,8 +19,11 @@ TODAY = date(2026, 12, 2)
 THRESHOLDS = dq_run.load_thresholds()
 SILVER_SCHEMA = (
     "paper_key string, source_ids map<string,string>, doi string, title string, "
-    "published_at timestamp, cited_by_count int"
+    "published_at timestamp, cited_by_count int, ingested_at timestamp, updated_at timestamp"
 )
+SILVER_COLS = ["paper_key", "source_ids", "doi", "title", "published_at", "cited_by_count", "ingested_at", "updated_at"]
+OLD = datetime(2020, 1, 1)
+RECENT = datetime(2026, 12, 1, 12, 0)
 
 
 def _clean_rows():
@@ -38,7 +41,22 @@ def _ts(day):
 
 
 def _silver(spark, rows):
-    return spark.createDataFrame(rows, schema=SILVER_SCHEMA)
+    """Rows without ingested_at/updated_at get OLD (before any run in these tests)."""
+    data = []
+    for r in rows:
+        d = r.asDict()
+        d.setdefault("ingested_at", OLD)
+        d.setdefault("updated_at", OLD)
+        data.append(tuple(d[c] for c in SILVER_COLS))
+    return spark.createDataFrame(data, schema=SILVER_SCHEMA)
+
+
+def _dq_rows(spark, rows):
+    """dq_results-like rows: (run_id, suite, expectation, severity, success, observed, ts)."""
+    return spark.createDataFrame(
+        rows,
+        schema="run_id string, suite string, expectation string, severity string, success boolean, observed string, ts timestamp",
+    )
 
 
 def _broken_rows():
@@ -92,3 +110,44 @@ def test_gold_post_warn_on_mismatch(spark):
 def test_unknown_suite_is_rejected(spark):
     with pytest.raises(ValueError):
         dq_run.run_suite(spark, "nope", {}, THRESHOLDS, {}, TODAY)
+
+
+def test_row_checks_only_see_rows_after_since(spark):
+    # Old future-dated row is outside the "since" scope; the new NULL title is inside it.
+    rows = _clean_rows() + [
+        Row(paper_key="10.1000/old", source_ids={"openalex": "o"}, doi="10.1000/old", title="old", published_at=_ts("2099-01-01"), cited_by_count=0),
+        Row(paper_key="10.1000/new", source_ids={"openalex": "n"}, doi="10.1000/new", title=None, published_at=_ts("2020-01-01"), cited_by_count=0, ingested_at=RECENT, updated_at=RECENT),
+    ]
+    tables = {"silver_papers": _silver(spark, rows)}
+    everything = dq_run.run_suite(spark, "silver_papers", tables, THRESHOLDS, {}, TODAY)
+    scoped = dq_run.run_suite(spark, "silver_papers", tables, THRESHOLDS, {}, TODAY, since=datetime(2026, 11, 30))
+    assert _failed(everything) == ["not_null:title", "range:published_at"]
+    assert _failed(scoped) == ["not_null:title"]
+    # Tabular checks still see the whole table: a duplicate of an old key is flagged even when it is old.
+    dup = _silver(spark, _clean_rows() + [Row(paper_key="10.1000/a1", source_ids={"openalex": "x"}, doi="10.1000/a1", title="A2", published_at=_ts("2020-01-05"), cited_by_count=0)])
+    assert "unique:paper_key" in _failed(dq_run.run_suite(spark, "silver_papers", {"silver_papers": dup}, THRESHOLDS, {}, TODAY, since=datetime(2026, 11, 30)))
+
+
+def test_baseline_skips_runs_with_error_failures(spark):
+    t1, t2, t3 = datetime(2026, 12, 1, 10), datetime(2026, 12, 1, 11), datetime(2026, 12, 1, 12)
+    dq = _dq_rows(spark, [
+        ("A", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", True, "rows=5 prev=none", t1),
+        ("A", "silver_papers", "unique:paper_key", "error", True, "duplicated_keys=0", t1),
+        # Run B: a retry-able failure; its row count must not become the baseline.
+        ("B", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", False, "rows=1 prev=5 change_pct=80.00", t2),
+        ("B", "silver_papers", "not_null:title", "error", False, "nulls=1 scope=all", t2),
+        # Run C: row count is fine but another error-level check failed: still not a baseline.
+        ("C", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", True, "rows=4 prev=5 change_pct=20.00", t3),
+        ("C", "silver_papers", "unique:paper_key", "error", False, "duplicated_keys=2", t3),
+        # Another suite must not leak in.
+        ("G", "gold_post", "papers_positive:last_closed_month", "warn", True, "papers=1", t3),
+    ])
+    ts, rows = dq_run.successful_baseline(dq, "silver_papers")
+    assert ts == t1 and rows == 5
+
+
+def test_baseline_is_none_without_a_successful_run(spark):
+    t1 = datetime(2026, 12, 1, 10)
+    dq = _dq_rows(spark, [("B", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", False, "rows=1 prev=5", t1)])
+    assert dq_run.successful_baseline(dq, "silver_papers") is None
+    assert dq_run.successful_baseline(_dq_rows(spark, []), "silver_papers") is None

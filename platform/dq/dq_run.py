@@ -1,15 +1,28 @@
 """DQ gates on plain PySpark (wave 2 decision: no Great Expectations, same result format).
 
 Suites (ТЗ §8.3):
-  silver_papers  error - not-null, uniqueness, date range, DOI pattern, citations >= 0, row count vs previous run
+  silver_papers  error - not-null, uniqueness, date range, DOI pattern, citations >= 0, row count vs the last successful run
   gold_post      warn  - last closed month has papers, gold sum equals silver count
 
   dq_run.py --suites silver_papers,gold_post --fail-on error|never --run-id ID --dag-run-id ID
 
+Baseline (ТЗ §8.3, gate against retries): "the last successful run" is the newest run of the suite with no
+error-level failure. Its row count is the base of row_count_change, and its start time is the "since" of
+the row-level checks. A failed attempt is never a baseline, so an Airflow retry cannot pass the gate by
+using the failed attempt's numbers.
+
+Deviation from ТЗ §8.3 (row-level checks): the rows checked by the row-level expectations are the rows
+with ingested_at or updated_at later than the "since" time, not the rows changed by the run as Iceberg
+snapshots would give. An incremental read by snapshot fails on MERGE, so the time columns are used instead.
+Uniqueness and row count still run over the whole table. The first run (no successful run yet) checks all rows.
+Owner decision: ADR-005 follow-up.
+
 Exit codes: 0 - all passed or only warn-level failures; 1 - error-level failure with --fail-on error;
-2 - infrastructure error (Spark, Iceberg, ClickHouse).
+2 - infrastructure error (Spark, Iceberg, ClickHouse). Usage errors are reported by argparse with exit code 2 too:
+the message is on stderr and starts with "usage:", so tell them apart from infrastructure errors by that text.
 
 Results go to Iceberg lake.ops.dq_results and ClickHouse ops_dq_results (through common.ch_insert_json).
+All dates are UTC (the "today" of the gates is the UTC date).
 """
 
 import argparse
@@ -36,6 +49,7 @@ from common import (  # noqa: E402
 THRESHOLDS_PATH = Path(__file__).with_name("thresholds.yaml")
 DOI_PATTERN = r"^10\.\d{4,9}/\S+$"
 ROW_COUNT_EXPECTATION = "row_count_change"
+DT_SPARK_FORMAT = "yyyy-MM-dd HH:mm:ss"
 
 RESULT_SCHEMA = T.StructType(
     [
@@ -56,44 +70,62 @@ def load_thresholds(path: Path = THRESHOLDS_PATH) -> dict:
         return yaml.safe_load(fh) or {}
 
 
+def utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
 # ---------------------------------------------------------------------------
 # Suite checks. Each returns [(expectation, success, observed)].
-# `tables` maps table name -> DataFrame; `prev_rows` maps table name -> row count of the previous run.
+# `tables` maps table name -> DataFrame; `prev_rows` maps table name -> row count of the last successful run.
+# `since` (naive UTC datetime or None): row-level checks look only at rows ingested or updated after it.
 # ---------------------------------------------------------------------------
 
 
-def _silver_papers_checks(tables, thresholds, prev_rows, today):
+def _changed_rows(papers: DataFrame, since: Optional[datetime]) -> DataFrame:
+    if since is None:
+        return papers
+    lit = F.lit(since.strftime("%Y-%m-%d %H:%M:%S")).cast("timestamp")  # string cast: session zone (UTC)
+    return papers.filter((F.col("ingested_at") > lit) | (F.col("updated_at") > lit))
+
+
+def _silver_papers_checks(tables, thresholds, prev_rows, today, since=None):
     papers = tables["silver_papers"]
+    changed = _changed_rows(papers, since)
+    scope = "all" if since is None else f"since={since.strftime('%Y-%m-%d %H:%M:%S')}"
     out = []
     # ТЗ §8.3 пишет source_id; в silver.papers такой колонки нет, есть map source_ids (§6.3).
     # Проверяем source_ids: не NULL и не пустой.
-    no_source = papers.filter(F.col("source_ids").isNull() | (F.size("source_ids") == 0)).count()
-    out.append(("not_null:source_ids", no_source == 0, f"nulls={no_source}"))
+    no_source = changed.filter(F.col("source_ids").isNull() | (F.size("source_ids") == 0)).count()
+    out.append(("not_null:source_ids", no_source == 0, f"nulls={no_source} scope={scope}"))
     for col in ("title", "published_at"):
-        nulls = papers.filter(F.col(col).isNull()).count()
-        out.append((f"not_null:{col}", nulls == 0, f"nulls={nulls}"))
+        nulls = changed.filter(F.col(col).isNull()).count()
+        out.append((f"not_null:{col}", nulls == 0, f"nulls={nulls} scope={scope}"))
 
+    # Tabular check: always over the whole table.
     dup_keys = papers.groupBy("paper_key").count().filter(F.col("count") > 1).count()
     out.append(("unique:paper_key", dup_keys == 0, f"duplicated_keys={dup_keys}"))
 
     # "до завтра" включительно: нарушение, если published_at не раньше послезавтрашнего дня.
     lower = thresholds["published_at_min"]
     upper = (today + timedelta(days=2)).isoformat()
-    out_of_range = papers.filter(
+    out_of_range = changed.filter(
         F.col("published_at").isNotNull()
         & (
             (F.col("published_at") < F.lit(lower).cast("timestamp"))
             | (F.col("published_at") >= F.lit(upper).cast("timestamp"))
         )
     ).count()
-    out.append(("range:published_at", out_of_range == 0, f"out_of_range={out_of_range} window={lower}..{upper}"))
+    out.append(
+        ("range:published_at", out_of_range == 0, f"out_of_range={out_of_range} window={lower}..{upper} scope={scope}")
+    )
 
-    bad_doi = papers.filter(F.col("doi").isNotNull() & ~F.col("doi").rlike(DOI_PATTERN)).count()
-    out.append(("pattern:doi", bad_doi == 0, f"bad_doi={bad_doi}"))
+    bad_doi = changed.filter(F.col("doi").isNotNull() & ~F.col("doi").rlike(DOI_PATTERN)).count()
+    out.append(("pattern:doi", bad_doi == 0, f"bad_doi={bad_doi} scope={scope}"))
 
-    negative = papers.filter(F.col("cited_by_count") < 0).count()
-    out.append(("range:cited_by_count>=0", negative == 0, f"negative={negative}"))
+    negative = changed.filter(F.col("cited_by_count") < 0).count()
+    out.append(("range:cited_by_count>=0", negative == 0, f"negative={negative} scope={scope}"))
 
+    # Tabular check: whole table against the last successful run.
     rows = papers.count()
     prev = prev_rows.get("silver_papers")
     max_pct = float(thresholds["row_count_max_change_pct"])
@@ -107,7 +139,7 @@ def _silver_papers_checks(tables, thresholds, prev_rows, today):
     return out
 
 
-def _gold_post_checks(tables, thresholds, prev_rows, today):
+def _gold_post_checks(tables, thresholds, prev_rows, today, since=None):
     # Последний закрытый месяц относительно today.
     month = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     gold = tables["dm_research_trends"]
@@ -142,18 +174,20 @@ def run_suite(
     thresholds: dict,
     prev_rows: Optional[dict],
     today: Optional[date] = None,
+    since: Optional[datetime] = None,
 ) -> list:
     """Run one suite on the DataFrames in `tables`.
 
     `spark` is accepted for the common contract; the checks themselves work on the given DataFrames.
     `thresholds` is the whole thresholds.yaml dict; the suite reads its own section.
-    `prev_rows` maps table name -> row count of the previous run (missing key = no baseline).
+    `prev_rows` maps table name -> row count of the last successful run (missing key = no baseline).
+    `since` limits the row-level checks to rows ingested or updated after it (None = all rows).
     Returns one dict per expectation: {expectation, severity, success, observed}.
     """
     if suite not in SUITES:
         raise ValueError(f"unknown suite: {suite}")
     severity, _, check = SUITES[suite]
-    checks = check(tables, thresholds.get(suite) or {}, prev_rows or {}, today or date.today())
+    checks = check(tables, thresholds.get(suite) or {}, prev_rows or {}, today or utc_today(), since)
     return [
         {"expectation": name, "severity": severity, "success": bool(ok), "observed": str(observed)}
         for name, ok, observed in checks
@@ -175,28 +209,49 @@ def load_table(spark, name: str) -> DataFrame:
     raise ValueError(f"unknown table: {name}")
 
 
-def previous_rows(spark, suite: str) -> Optional[int]:
-    """Row count recorded by the last run of `suite` (parsed from the row_count_change observed text)."""
-    rows = (
-        spark.table("lake.ops.dq_results")
-        .filter((F.col("suite") == suite) & (F.col("expectation") == ROW_COUNT_EXPECTATION))
+def successful_baseline(dq_results: DataFrame, suite: str) -> Optional[tuple]:
+    """Baseline from the newest successful run of `suite` (no error-level failure in that run).
+
+    `dq_results` is lake.ops.dq_results (or a DataFrame of the same columns). Returns (ts, rows) where ts is
+    the run's start time as naive UTC and rows the row count of row_count_change (None if it has no number),
+    or None when no run of the suite has succeeded yet.
+    """
+    dq = dq_results.filter(F.col("suite") == suite)
+    failed_runs = dq.filter((F.col("severity") == "error") & ~F.col("success")).select("run_id").distinct()
+    ok = dq.join(failed_runs, on="run_id", how="left_anti")
+    latest = (
+        ok.groupBy("run_id")
+        .agg(F.max("ts").alias("ts"))
         .orderBy(F.col("ts").desc())
-        .select("observed")
+        .limit(1)
+    )
+    counts = ok.filter(F.col("expectation") == ROW_COUNT_EXPECTATION).select("run_id", "observed")
+    rows = (
+        latest.join(counts, on="run_id")
+        .select(F.date_format("ts", DT_SPARK_FORMAT).alias("ts"), F.col("observed"))
         .limit(1)
         .collect()
     )
-    if not rows or not rows[0]["observed"]:
+    if not rows:
         return None
-    match = re.search(r"rows=(\d+)", rows[0]["observed"])
-    return int(match.group(1)) if match else None
+    ts = datetime.strptime(rows[0]["ts"], "%Y-%m-%d %H:%M:%S")
+    match = re.search(r"rows=(\d+)", rows[0]["observed"] or "")
+    return ts, (int(match.group(1)) if match else None)
 
 
 def write_results(spark, rows: list) -> None:
-    """rows: dicts with the RESULT_SCHEMA keys. Iceberg first, then ClickHouse."""
+    """rows: dicts with the RESULT_SCHEMA keys. Iceberg first, then ClickHouse. ts is naive UTC."""
     fields = [f.name for f in RESULT_SCHEMA.fields]
-    spark.createDataFrame([tuple(r[f] for f in fields) for r in rows], schema=RESULT_SCHEMA).writeTo(
-        "lake.ops.dq_results"
-    ).append()
+    spark.createDataFrame(
+        [
+            tuple(
+                r[f].replace(tzinfo=timezone.utc) if f == "ts" else r[f]  # aware: PySpark uses the UTC instant
+                for f in fields
+            )
+            for r in rows
+        ],
+        schema=RESULT_SCHEMA,
+    ).writeTo("lake.ops.dq_results").append()
     ch_insert_json(
         "ops_dq_results",
         [
@@ -220,18 +275,25 @@ def _run(suites: list, args) -> int:
     try:
         ensure_tables(spark)
         thresholds = load_thresholds()
+        # Start time of this run, taken before the tables are read: rows ingested during the run are
+        # then checked by the next run too (no gap between runs).
+        ts = datetime.now(timezone.utc).replace(tzinfo=None)
 
         tables = {}
         for suite in suites:
             for name in SUITES[suite][1]:
                 if name not in tables:
                     tables[name] = load_table(spark, name)
-        prev = {"silver_papers": previous_rows(spark, "silver_papers")} if "silver_papers" in tables else {}
 
-        ts = datetime.now(timezone.utc).replace(tzinfo=None)
+        prev, since = {}, None
+        if "silver_papers" in tables:
+            baseline = successful_baseline(spark.table("lake.ops.dq_results"), "silver_papers")
+            if baseline is not None:
+                since, prev["silver_papers"] = baseline[0], baseline[1]
+
         results = []
         for suite in suites:
-            for r in run_suite(spark, suite, tables, thresholds, prev):
+            for r in run_suite(spark, suite, tables, thresholds, prev, since=since):
                 results.append(
                     {"run_id": args.run_id, "dag_run_id": args.dag_run_id, "suite": suite, "ts": ts, **r}
                 )

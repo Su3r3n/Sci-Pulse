@@ -1,7 +1,9 @@
 """Shared SparkSession, Iceberg DDL, watermark, and ClickHouse JDBC/HTTP helpers."""
 
+import json
 import os
 from typing import Optional
+
 import requests
 from pyspark.sql import SparkSession
 
@@ -194,23 +196,35 @@ def ch_jdbc_props() -> dict:
     }
 
 
-def ch_http_exec(sql: str) -> None:
-    """Execute a DDL/DML statement against ClickHouse HTTP interface."""
+def _ch_post(data: bytes, params: dict, timeout: int) -> requests.Response:
+    """POST to the ClickHouse HTTP interface as spark_writer. The only place with connection settings."""
     ch_host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
     ch_port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
     ch_db = os.getenv("CLICKHOUSE_DB", "scipulse")
     user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
     password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
-
-    resp = requests.post(
+    return requests.post(
         f"http://{ch_host}:{ch_port}/",
-        params={"database": ch_db},
-        data=sql.encode("utf-8"),
+        params={"database": ch_db, **params},
+        data=data,
         auth=(user, password),
-        timeout=60,
+        timeout=timeout,
     )
+
+
+def ch_http_exec(sql: str) -> None:
+    """Execute a DDL/DML statement against ClickHouse HTTP interface."""
+    resp = _ch_post(sql.encode("utf-8"), {}, timeout=60)
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text}")
+
+
+def ch_query_rows(sql: str) -> list:
+    """Run a SELECT and return rows as dicts (JSONEachRow)."""
+    resp = _ch_post((sql + " FORMAT JSONEachRow").encode("utf-8"), {}, timeout=120)
+    if not resp.ok:
+        raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text[:500]}")
+    return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
 
 
 def ch_insert_json(table: str, rows: list) -> int:
@@ -222,22 +236,8 @@ def ch_insert_json(table: str, rows: list) -> int:
     """
     if not rows:
         return 0
-    import json
-
-    ch_host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
-    ch_port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
-    ch_db = os.getenv("CLICKHOUSE_DB", "scipulse")
-    user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
-    password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
     body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode("utf-8")
-    resp = requests.post(
-        f"http://{ch_host}:{ch_port}/",
-        params={"database": ch_db, "query": f"INSERT INTO {table} FORMAT JSONEachRow"},
-        data=body,
-        auth=(user, password),
-        timeout=120,
-    )
+    resp = _ch_post(body, {"query": f"INSERT INTO {table} FORMAT JSONEachRow"}, timeout=120)
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP insert error {resp.status_code}: {resp.text}")
     return len(rows)
-

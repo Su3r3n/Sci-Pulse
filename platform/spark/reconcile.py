@@ -7,18 +7,27 @@ Iceberg lake.ops.reconciliation and ClickHouse ops_reconciliation (read it with 
   reconcile.py --window 'S..E' [--tolerance-pct 0]
   reconcile.py --repair --hour 'YYYY-MM-DD HH:00'
 
+--tolerance-pct is a percentage of the bronze count (>= 0; 0 = exact match).
+
+--repair rebuilds one closed hour (the hour must end at least 15 minutes before the newest bronze
+message; otherwise it is refused, nothing is changed). Order: 1) stage the hour from bronze and check
+that the stage row count equals the bronze message count; 2) only then DELETE the hour from
+live_papers_1m and INSERT ... SELECT from the stage (a short window); 3) check the hour again and
+truncate the stage. Any failure before step 2 leaves live_papers_1m untouched. The stage table is
+shared: do not run two repairs at the same time (the Airflow pool must not allow it).
+
+All timestamps are UTC. Values go to Spark and ClickHouse as strings or aware UTC datetimes, never as
+naive datetimes, so the result does not depend on the time zone of the Python process.
+
 Exit codes: 0 - check finished (a mismatch is reported by the alert, not by the exit code);
-1 - infrastructure error. Usage errors are reported by argparse with exit code 2.
+1 - infrastructure error, refused repair, or usage error (argparse). Code 2 is not used here.
 """
 
 import argparse
-import json
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-
-import requests
 
 from pyspark.sql import functions as F  # noqa: E402
 from common import (  # noqa: E402
@@ -26,16 +35,30 @@ from common import (  # noqa: E402
     ch_insert_json,
     ch_jdbc_props,
     ch_jdbc_url,
+    ch_query_rows,
     ensure_tables,
     get_spark,
 )
 
 TOPIC_PREFIX = "raw.papers."
+BRONZE_TABLE = "lake.bronze.raw_events"
 LAG = timedelta(minutes=15)
 HOUR = timedelta(hours=1)
 STATUS_OK, STATUS_LOSS, STATUS_DUP = "ok", "loss", "duplicate"
 STAGE_TABLE = "live_papers_1m_repair_stage"
 DT_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+class _Parser(argparse.ArgumentParser):
+    """argparse whose usage errors exit with 1 (the reconcile contract), not with argparse's 2."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
+class RepairRefused(Exception):
+    """The hour cannot be repaired now. Raised before anything is changed; exit code 1."""
 
 
 # ---------------------------------------------------------------------------
@@ -83,12 +106,33 @@ def closed_hours(start: datetime, end: datetime, max_kafka_ts: Optional[datetime
     return hours
 
 
+def check_repair_allowed(hour: datetime, max_kafka_ts: Optional[datetime]) -> None:
+    """Raise RepairRefused unless `hour` is closed (it ends at least 15 minutes before the newest message)."""
+    if max_kafka_ts is None:
+        raise RepairRefused("there are no raw.papers.* messages in bronze, nothing to repair")
+    if hour not in closed_hours(hour, hour + HOUR, max_kafka_ts):
+        raise RepairRefused(
+            f"hour {hour.strftime(DT_FORMAT)} is not closed yet: it must end at least 15 minutes before "
+            f"the newest bronze message ({max_kafka_ts.strftime(DT_FORMAT)}). Retry later."
+        )
+
+
 def _parse_ts(text: str) -> datetime:
     """ISO timestamp (space or T separator) as naive UTC. A timezone offset is converted to UTC."""
     dt = datetime.fromisoformat(text.strip())
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
+
+
+def _non_negative_pct(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--tolerance-pct must be a number, got {text!r}")
+    if not value >= 0:  # also rejects NaN
+        raise argparse.ArgumentTypeError("--tolerance-pct must be >= 0")
+    return value
 
 
 def parse_window(text: str) -> tuple:
@@ -109,33 +153,33 @@ def parse_hour(text: str) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# ClickHouse access (HTTP, spark_writer)
+# UTC helpers for Spark and ClickHouse
 # ---------------------------------------------------------------------------
 
 
-def ch_query_rows(sql: str) -> list:
-    """Run a SELECT and return rows as dicts (JSONEachRow)."""
-    import os
+def _utc_lit(dt: datetime):
+    """Spark timestamp literal from a naive UTC datetime: a string cast in the session zone (UTC)."""
+    return F.lit(dt.strftime(DT_FORMAT)).cast("timestamp")
 
-    host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
-    port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
-    db = os.getenv("CLICKHOUSE_DB", "scipulse")
-    user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
-    password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
-    resp = requests.post(
-        f"http://{host}:{port}/",
-        params={"database": db},
-        data=(sql + " FORMAT JSONEachRow").encode("utf-8"),
-        auth=(user, password),
-        timeout=120,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text[:500]}")
-    return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+
+def _aware(dt: datetime) -> datetime:
+    """Aware UTC datetime for createDataFrame (PySpark converts aware values by their UTC instant)."""
+    return dt.replace(tzinfo=timezone.utc)
 
 
 def _ch_dt(dt: datetime) -> str:
-    return f"toDateTime('{dt.strftime(DT_FORMAT)}')"
+    return f"toDateTime('{dt.strftime(DT_FORMAT)}', 'UTC')"
+
+
+def _max_kafka_ts(spark) -> Optional[datetime]:
+    """Newest raw.papers.* message time as naive UTC (read as text, so the process zone is not used)."""
+    text = (
+        spark.table(BRONZE_TABLE)
+        .filter(F.col("topic").startswith(TOPIC_PREFIX))
+        .agg(F.date_format(F.max("kafka_ts"), "yyyy-MM-dd HH:mm:ss"))
+        .collect()[0][0]
+    )
+    return _parse_ts(text) if text else None
 
 
 # ---------------------------------------------------------------------------
@@ -145,10 +189,10 @@ def _ch_dt(dt: datetime) -> str:
 
 def _check(spark, start: datetime, end: datetime, tol: float) -> int:
     run_id = str(uuid.uuid4())
-    checked_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    papers = spark.table("lake.bronze.raw_events").filter(F.col("topic").startswith(TOPIC_PREFIX))
+    checked_at = datetime.now(timezone.utc)
+    papers = spark.table(BRONZE_TABLE).filter(F.col("topic").startswith(TOPIC_PREFIX))
 
-    max_ts = papers.agg(F.max("kafka_ts")).collect()[0][0]
+    max_ts = _max_kafka_ts(spark)
     hours = closed_hours(start, end, max_ts)
     if not hours:
         print(f"reconcile: no closed hours in window {start}..{end} (max kafka_ts={max_ts})")
@@ -156,17 +200,16 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
     lo, hi = hours[0], hours[-1] + HOUR
     hour_set = set(hours)
 
-    bronze = {
-        (r["topic"], r["hour"]): r["cnt"]
-        for r in papers.filter((F.col("kafka_ts") >= lo) & (F.col("kafka_ts") < hi))
-        .groupBy("topic", F.date_trunc("hour", F.col("kafka_ts")).alias("hour"))
+    bronze_rows = (
+        papers.filter((F.col("kafka_ts") >= _utc_lit(lo)) & (F.col("kafka_ts") < _utc_lit(hi)))
+        .groupBy("topic", F.date_format(F.date_trunc("hour", F.col("kafka_ts")), "yyyy-MM-dd HH:mm:ss").alias("hour"))
         .count()
-        .withColumnRenamed("count", "cnt")
         .collect()
-    }
+    )
+    bronze = {(r["topic"], datetime.strptime(r["hour"], DT_FORMAT)): r["count"] for r in bronze_rows}
     ch_rows = ch_query_rows(
-        "SELECT topic, toString(toStartOfHour(minute)) AS hour, countMerge(events) AS cnt "
-        f"FROM scipulse.live_papers_1m WHERE minute >= {_ch_dt(lo)} AND minute < {_ch_dt(hi)} "
+        "SELECT topic, formatDateTime(toStartOfHour(toTimeZone(minute, 'UTC')), '%Y-%m-%d %H:%i:%S', 'UTC') AS hour, "
+        f"countMerge(events) AS cnt FROM scipulse.live_papers_1m WHERE minute >= {_ch_dt(lo)} AND minute < {_ch_dt(hi)} "
         "GROUP BY topic, hour"
     )
     ch = {(r["topic"], datetime.strptime(r["hour"], DT_FORMAT)): int(r["cnt"]) for r in ch_rows}
@@ -195,8 +238,8 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
         spark.createDataFrame(
             [
                 (
-                    r["run_id"], r["topic"], r["hour"], r["bronze_cnt"], r["ch_cnt"],
-                    r["diff"], r["status"], r["checked_at"],
+                    r["run_id"], r["topic"], _aware(r["hour"]), r["bronze_cnt"], r["ch_cnt"],
+                    r["diff"], r["status"], _aware(r["checked_at"]),
                 )
                 for r in rows
             ],
@@ -231,36 +274,59 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
 
 def _repair(spark, hour: datetime) -> int:
     end = hour + HOUR
-    ch_http_exec(
-        "ALTER TABLE scipulse.live_papers_1m DELETE WHERE "
-        f"minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)} SETTINGS mutations_sync = 2"
-    )
-    ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
+    check_repair_allowed(hour, _max_kafka_ts(spark))
 
     # One stage row per bronze message: minute by Kafka time, source = topic suffix.
     stage = (
-        spark.table("lake.bronze.raw_events")
+        spark.table(BRONZE_TABLE)
         .filter(F.col("topic").startswith(TOPIC_PREFIX))
-        .filter((F.col("kafka_ts") >= F.lit(hour)) & (F.col("kafka_ts") < F.lit(end)))
+        .filter((F.col("kafka_ts") >= _utc_lit(hour)) & (F.col("kafka_ts") < _utc_lit(end)))
         .select(
             F.date_trunc("minute", F.col("kafka_ts")).alias("minute"),
             F.col("topic"),
             F.regexp_extract(F.col("topic"), r"^raw\.papers\.(.+)$", 1).alias("source"),
         )
     )
+    # Step 1: stage the hour and verify it. live_papers_1m is not touched yet.
     staged = stage.count()
+    ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
     stage.write.jdbc(
         url=ch_jdbc_url(),
         table=STAGE_TABLE,
         mode="append",
         properties=ch_jdbc_props(),
     )
+    in_stage = int(ch_query_rows(f"SELECT count() AS cnt FROM scipulse.{STAGE_TABLE}")[0]["cnt"])
+    if in_stage != staged:
+        raise RuntimeError(
+            f"stage has {in_stage} rows for hour {hour.strftime(DT_FORMAT)}, bronze has {staged} messages; "
+            "live_papers_1m is unchanged"
+        )
+
+    # Step 2: the only window in which the hour is empty. DELETE and INSERT run back to back.
+    ch_http_exec(
+        "ALTER TABLE scipulse.live_papers_1m DELETE WHERE "
+        f"minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)} SETTINGS mutations_sync = 2"
+    )
     ch_http_exec(
         f"INSERT INTO scipulse.live_papers_1m SELECT minute, topic, source, countState(), now64(3) "
         f"FROM scipulse.{STAGE_TABLE} GROUP BY minute, topic, source"
     )
+
+    # Step 3: the hour must hold exactly the bronze count now. The stage is kept on failure for a rerun.
+    live = int(
+        ch_query_rows(
+            "SELECT countMerge(events) AS cnt FROM scipulse.live_papers_1m "
+            f"WHERE minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)}"
+        )[0]["cnt"]
+    )
+    if live != staged:
+        raise RuntimeError(
+            f"after repair hour {hour.strftime(DT_FORMAT)} has {live} messages, bronze has {staged}; "
+            "rerun --repair (the stage is kept)"
+        )
     ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
-    print(f"reconcile repair: hour={hour.strftime(DT_FORMAT)} bronze_messages={staged}")
+    print(f"reconcile repair: hour={hour.strftime(DT_FORMAT)} bronze_messages={staged} live_messages={live}")
     return 0
 
 
@@ -270,11 +336,14 @@ def _repair(spark, hour: datetime) -> int:
 
 
 def main(argv: Optional[list] = None) -> int:
-    parser = argparse.ArgumentParser(description="Reconcile live_papers_1m against bronze (raw.papers.*)")
+    parser = _Parser(description="Reconcile live_papers_1m against bronze (raw.papers.*)")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--window", type=str, help="S..E in UTC, e.g. '2026-12-01 00:00..2026-12-01 12:00'")
-    mode.add_argument("--repair", action="store_true", help="rebuild one hour (needs --hour)")
-    parser.add_argument("--tolerance-pct", type=float, default=0.0)
+    mode.add_argument("--repair", action="store_true", help="rebuild one closed hour (needs --hour)")
+    parser.add_argument(
+        "--tolerance-pct", type=_non_negative_pct, default=0.0,
+        help="allowed difference, percent of the bronze count (>= 0, default 0 = exact)",
+    )
     parser.add_argument("--hour", type=str, help="'YYYY-MM-DD HH:00' for --repair")
     args = parser.parse_args(argv)
 
@@ -300,6 +369,9 @@ def main(argv: Optional[list] = None) -> int:
         if args.repair:
             return _repair(spark, hour)
         return _check(spark, start, end, args.tolerance_pct)
+    except RepairRefused as exc:
+        print(f"reconcile: repair refused: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:  # infrastructure failure
         print(f"reconcile: infrastructure error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
