@@ -31,6 +31,9 @@ import (
 	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
 )
 
+// daemonSnapshotWait bounds how long the daemon waits for the registry snapshot before its first pass.
+const daemonSnapshotWait = 45 * time.Second
+
 // knownSources are the names accepted by --sources. buildSources implements a subset for now; the
 // others fail the run with "unsupported source" until their source lands.
 var knownSources = []string{"openalex", "arxiv", "inspire", "github", "gharchive", "zenodo"}
@@ -84,7 +87,7 @@ func run(args []string) error {
 	once := fs.Bool("once", false, "run a single harvest pass and exit")
 	offline := fs.Bool("offline", false, "read cached payloads from data/cache without network calls")
 	sourcesFlag := fs.String("sources", "openalex,arxiv", "comma-separated list of enabled sources: "+strings.Join(knownSources, ","))
-	untilFlag := fs.String("until", "", "RFC3339 time; with --once a source whose every cursor reached it is skipped (ignored with --offline)")
+	untilFlag := fs.String("until", "", "RFC3339 time (UTC); with --once a source whose every cursor reached it is skipped; ignored in daemon mode and with --offline")
 	lockWait := fs.Duration("lock-wait", 40*time.Minute, "how long a batch waits for its source lock before the run fails")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -96,7 +99,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	until, err := parseUntil(*untilFlag)
+	until, err := untilFromFlags(*offline, *untilFlag)
 	if err != nil {
 		return err
 	}
@@ -140,7 +143,15 @@ func run(args []string) error {
 			return fmt.Errorf("migrate harvester db: %w", err)
 		}
 		store = pgStore
-		locker = state.NewPostgresLocker(pgPool)
+
+		// Source locks hold their connection for a whole batch, so they get a pool of their own:
+		// one connection per source keeps them from starving the cursor and budget queries.
+		lockPool, err := state.NewLockPool(rootCtx, cfg.DatabaseDSN, int32(len(enabledNames)))
+		if err != nil {
+			return fmt.Errorf("connect lock db: %w", err)
+		}
+		defer lockPool.Close()
+		locker = state.NewPostgresLocker(lockPool)
 	} else {
 		store = state.NewMemoryStore()
 	}
@@ -240,6 +251,10 @@ func run(args []string) error {
 		Until:        until,
 	})
 
+	if mode == "daemon" && !until.IsZero() {
+		logger.Warn("--until is ignored in daemon mode; it applies only to --once", "until", until)
+	}
+
 	logger.Info("harvester starting",
 		"mode", mode,
 		"offline", *offline,
@@ -257,6 +272,14 @@ func run(args []string) error {
 		}
 		logger.Info("harvester once pass completed")
 		return nil
+	}
+
+	// The first pass needs the projects and repos that the registry holds now. A failed or late
+	// catch-up is not fatal: the daemon goes on with what it has, and the reader keeps applying changes.
+	if registryReader != nil {
+		if err := registryReader.CatchUp(rootCtx, 2*time.Second, daemonSnapshotWait); err != nil {
+			logger.Warn("registry snapshot not loaded before the first pass; continuing with the background reader", "error", err)
+		}
 	}
 
 	readerDone := make(chan struct{})
@@ -300,7 +323,16 @@ func parseSources(raw string) ([]string, error) {
 	return names, nil
 }
 
-// parseUntil parses the RFC3339 value of --until. An empty value means no bound.
+// untilFromFlags returns the --until bound. Offline runs do not use it, so the value is not checked
+// there at all.
+func untilFromFlags(offline bool, raw string) (time.Time, error) {
+	if offline {
+		return time.Time{}, nil
+	}
+	return parseUntil(raw)
+}
+
+// parseUntil parses the RFC3339 value of --until as UTC. An empty value means no bound.
 func parseUntil(raw string) (time.Time, error) {
 	if strings.TrimSpace(raw) == "" {
 		return time.Time{}, nil

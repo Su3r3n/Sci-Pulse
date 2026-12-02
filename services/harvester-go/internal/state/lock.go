@@ -20,6 +20,8 @@ type Locker interface {
 //
 // The lock belongs to the connection it was taken on, not to the pool: the connection is held
 // from TryLock until unlock, and unlock releases the lock on that same connection before returning it.
+// A locker should therefore get its own pool (see NewLockPool), so that held locks cannot starve the
+// pool that serves cursor and budget queries.
 type PostgresLocker struct {
 	pool *pgxpool.Pool
 }
@@ -27,6 +29,25 @@ type PostgresLocker struct {
 // NewPostgresLocker creates a PostgresLocker on pool.
 func NewPostgresLocker(pool *pgxpool.Pool) *PostgresLocker {
 	return &PostgresLocker{pool: pool}
+}
+
+// NewLockPool opens a pool dedicated to advisory locks. Each source holds at most one lock at a time,
+// so maxConns must be at least the number of sources; otherwise a batch waits for a connection that
+// another batch holds.
+func NewLockPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("lock pool config: %w", err)
+	}
+	if maxConns < 1 {
+		maxConns = 1
+	}
+	cfg.MaxConns = maxConns
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("lock pool: %w", err)
+	}
+	return pool, nil
 }
 
 const lockKeySQL = `hashtext('harvester:' || $1)`
@@ -48,15 +69,21 @@ func (l *PostgresLocker) TryLock(ctx context.Context, source string) (func(), bo
 		return nil, false, nil
 	}
 
+	var once sync.Once
 	unlock := func() {
-		// Detached from the caller's context: the lock must be released even when the run is cancelled.
-		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.Exec(uctx, "SELECT pg_advisory_unlock("+lockKeySQL+")", source); err != nil {
-			// The lock state of a broken connection is unknown: close it so the server drops the session lock.
-			_ = conn.Conn().Close(uctx)
-		}
-		conn.Release()
+		once.Do(func() {
+			// Detached from the caller's context: the lock must be released even when the run is cancelled.
+			uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var released bool
+			err := conn.QueryRow(uctx, "SELECT pg_advisory_unlock("+lockKeySQL+")", source).Scan(&released)
+			if err != nil || !released {
+				// The lock state of this session is unknown (broken connection, or the lock was not ours):
+				// close it so the server drops the session and any lock it holds.
+				_ = conn.Conn().Close(uctx)
+			}
+			conn.Release()
+		})
 	}
 	return unlock, true, nil
 }

@@ -166,3 +166,32 @@ func TestRunRejectsUnknownSourceBeforeConnecting(t *testing.T) {
 		t.Fatal("unknown source must fail the run")
 	}
 }
+
+func TestUntilFromFlagsIgnoresInvalidValueOffline(t *testing.T) {
+	got, err := untilFromFlags(true, "мусор")
+	if err != nil {
+		t.Fatalf("--offline must ignore --until entirely, got %v", err)
+	}
+	if !got.IsZero() {
+		t.Fatalf("--offline must have no bound, got %v", got)
+	}
+}
+
+func TestUntilFromFlagsRejectsInvalidValueOnline(t *testing.T) {
+	if _, err := untilFromFlags(false, "мусор"); err == nil {
+		t.Fatal("an invalid --until outside --offline must be an error")
+	}
+}
+
+func TestParseUntilIsUTC(t *testing.T) {
+	got, err := parseUntil("2026-03-01T12:00:00+03:00")
+	if err != nil {
+		t.Fatalf("parseUntil: %v", err)
+	}
+	if got.Location() != time.UTC || got.Hour() != 9 {
+		t.Fatalf("want 09:00 UTC, got %v (%v)", got, got.Location())
+	}
+	if empty, err := parseUntil("  "); err != nil || !empty.IsZero() {
+		t.Fatalf("empty --until must mean no bound, got %v, %v", empty, err)
+	}
+}

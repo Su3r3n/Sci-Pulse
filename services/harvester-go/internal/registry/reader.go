@@ -70,9 +70,10 @@ func (r *Reader) Run(ctx context.Context) error {
 	}
 }
 
-// CatchUp reads the topics from the beginning until a poll comes back empty after idle and every
-// partition seen has reached its high watermark. It gives up with an error after limit.
-// It is used by --once, which needs a complete snapshot before it plans jobs.
+// CatchUp reads the topics from the beginning until the topics are drained: a poll that ends by the
+// idle window with no real error, and every partition seen has reached its high watermark.
+// It gives up with an error after limit. It is used by --once and by the daemon before its first
+// pass, which need a complete snapshot before they plan jobs.
 func (r *Reader) CatchUp(ctx context.Context, idle, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
 	track := make(map[string]*partitionPos)
@@ -93,11 +94,9 @@ func (r *Reader) CatchUp(ctx context.Context, idle, limit time.Duration) error {
 		if fetches.IsClientClosed() {
 			return errors.New("registry: kafka client closed")
 		}
-		n := r.consume(ctx, fetches, track)
+		n, fetchErrs := r.consume(ctx, fetches, track)
 		applied += n
-		// An empty poll (the idle window passed without records) with every seen partition at its
-		// high watermark means the topics are drained.
-		if n == 0 && len(fetches.Errors()) == 0 && caughtUp(track) {
+		if catchUpDone(fetchErrs, track) {
 			break
 		}
 	}
@@ -106,6 +105,27 @@ func (r *Reader) CatchUp(ctx context.Context, idle, limit time.Duration) error {
 		r.logger.Warn("registry topics returned no changes; the snapshot is empty", "topics", []string{TopicProjects, TopicRepos})
 	}
 	return nil
+}
+
+// catchUpDone reports whether CatchUp may stop. Idle-window expiry is not a failure, so it does not
+// block completion; any other fetch error does. Every partition seen must have reached its high
+// watermark; with no partition seen yet, an idle poll completes the catch-up (empty topics).
+func catchUpDone(fetchErrs []kgo.FetchError, track map[string]*partitionPos) bool {
+	return realFetchErrors(fetchErrs) == 0 && caughtUp(track)
+}
+
+// realFetchErrors counts the fetch errors that are not the expiry of the idle window or of the
+// caller's context. The Kafka client reports those as context.DeadlineExceeded or context.Canceled
+// on an empty poll.
+func realFetchErrors(fetchErrs []kgo.FetchError) int {
+	n := 0
+	for _, fe := range fetchErrs {
+		if errors.Is(fe.Err, context.DeadlineExceeded) || errors.Is(fe.Err, context.Canceled) {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 type partitionPos struct {
@@ -117,10 +137,15 @@ func partitionKey(topic string, partition int32) string {
 	return fmt.Sprintf("%s/%d", topic, partition)
 }
 
-// consume applies one poll result to the store and returns the number of records applied.
-// track, when not nil, records the progress of each partition for CatchUp.
-func (r *Reader) consume(ctx context.Context, fetches kgo.Fetches, track map[string]*partitionPos) int {
-	for _, fe := range fetches.Errors() {
+// consume applies one poll result to the store. It returns the number of records applied and the
+// fetch errors of the poll. track, when not nil, records the progress of each partition for CatchUp.
+// Idle-window expiry is not logged; other fetch errors are logged as warnings.
+func (r *Reader) consume(ctx context.Context, fetches kgo.Fetches, track map[string]*partitionPos) (int, []kgo.FetchError) {
+	fetchErrs := fetches.Errors()
+	for _, fe := range fetchErrs {
+		if errors.Is(fe.Err, context.DeadlineExceeded) || errors.Is(fe.Err, context.Canceled) {
+			continue
+		}
 		r.logger.Warn("registry fetch error", "topic", fe.Topic, "partition", fe.Partition, "error", fe.Err)
 	}
 	if track != nil {
@@ -144,7 +169,7 @@ func (r *Reader) consume(ctx context.Context, fetches kgo.Fetches, track map[str
 		}
 		applied++
 	})
-	return applied
+	return applied, fetchErrs
 }
 
 func trackOf(track map[string]*partitionPos, topic string, partition int32) *partitionPos {

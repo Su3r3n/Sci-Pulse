@@ -191,7 +191,7 @@ func (r *Runner) sourceWorkerLoop(ctx context.Context, src source.Source) {
 
 // runDueJobs runs the jobs of src that are due, as one batch under the source lock.
 func (r *Runner) runDueJobs(ctx context.Context, src source.Source, lastRun map[string]time.Time) {
-	now := time.Now()
+	now := time.Now().UTC()
 	var due []source.Job
 	for _, job := range r.expandedJobs(src) {
 		if last, seen := lastRun[job.Scope()]; seen && now.Sub(last) < r.cfg.PollInterval {
@@ -217,7 +217,7 @@ func (r *Runner) runDueJobs(ctx context.Context, src source.Source, lastRun map[
 			return
 		}
 		err := r.runJob(ctx, src, job)
-		lastRun[job.Scope()] = time.Now()
+		lastRun[job.Scope()] = time.Now().UTC()
 		if err != nil && !errors.Is(err, context.Canceled) {
 			r.logger.Error("source pass failed", "source", src.Name(), "scope", job.Scope(), "error", err)
 		}
