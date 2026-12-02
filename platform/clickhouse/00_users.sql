@@ -40,6 +40,7 @@ GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.dm_research_trends_stage TO sp
 GRANT SELECT, INSERT, ALTER ON scipulse.dm_hep_software_impact TO spark_writer;
 GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.dm_hep_software_impact_stage TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.live_papers_1m TO spark_writer;
+GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.live_papers_1m_repair_stage TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_pipeline_runs TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_dq_results TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_reconciliation TO spark_writer;

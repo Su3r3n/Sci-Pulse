@@ -61,6 +61,14 @@ PARTITION BY toYYYYMM(minute)
 ORDER BY (minute, topic, source)
 TTL minute + INTERVAL 90 DAY;
 
+-- Stage for reconcile.py --repair: one row per bronze message of the repaired hour (ТЗ §8.4).
+CREATE TABLE IF NOT EXISTS live_papers_1m_repair_stage (
+  minute DateTime,
+  topic  LowCardinality(String),
+  source LowCardinality(String)
+) ENGINE = MergeTree
+ORDER BY (minute, topic, source);
+
 CREATE TABLE IF NOT EXISTS live_code_1m (
   minute         DateTime,
   repo_full_name LowCardinality(String),

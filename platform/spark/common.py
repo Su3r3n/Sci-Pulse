@@ -107,6 +107,36 @@ def ensure_tables(spark: SparkSession) -> None:
         """
     )
 
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.ops.dq_results (
+          run_id      string,
+          dag_run_id  string,
+          suite       string,
+          expectation string,
+          severity    string,
+          success     boolean,
+          observed    string,
+          ts          timestamp
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.ops.reconciliation (
+          run_id     string,
+          topic      string,
+          hour       timestamp,
+          bronze_cnt bigint,
+          ch_cnt     bigint,
+          diff       bigint,
+          status     string,
+          checked_at timestamp
+        ) USING iceberg
+        """
+    )
+
 
 def get_watermark(spark: SparkSession, job: str, source_table: str) -> Optional[int]:
     """Return the last processed Iceberg snapshot_id for (job, source_table)."""
