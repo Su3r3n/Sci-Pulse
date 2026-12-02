@@ -2,7 +2,7 @@
 
 import argparse
 from pyspark.sql import functions as F
-from common import ch_http_exec, ch_jdbc_props, ch_jdbc_url, ensure_tables, get_spark
+from common import ch_http_exec, ch_insert_json, ensure_tables, get_spark
 
 
 def main() -> None:
@@ -49,12 +49,24 @@ def main() -> None:
     ]
 
     ch_http_exec("TRUNCATE TABLE IF EXISTS scipulse.dm_hep_software_impact_stage")
-    agg.write.jdbc(
-        url=ch_jdbc_url(),
-        table="dm_hep_software_impact_stage",
-        mode="append",
-        properties=ch_jdbc_props(),
-    )
+    # dm_hep_software_impact has an Array column: Spark JDBC cannot write it (nor resolve the table
+    # schema), so rows go through the ClickHouse HTTP interface as JSONEachRow. The mart is a small
+    # project x month aggregate, so collecting it on the driver is fine.
+    rows = [
+        r.asDict()
+        for r in agg.select(
+            "project_slug",
+            F.date_format("month", "yyyy-MM-dd").alias("month"),
+            "linked_papers",
+            "cited_total",
+            "releases",
+            "activity_events",
+            "top_institutions",
+            F.date_format("updated_at", "yyyy-MM-dd HH:mm:ss").alias("updated_at"),
+        ).collect()
+    ]
+    written = ch_insert_json("dm_hep_software_impact_stage", rows)
+    print(f"Inserted {written} row(s) into dm_hep_software_impact_stage")
 
     for ym in partitions:
         ch_http_exec(

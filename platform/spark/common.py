@@ -181,3 +181,33 @@ def ch_http_exec(sql: str) -> None:
     )
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text}")
+
+
+def ch_insert_json(table: str, rows: list) -> int:
+    """INSERT rows (list of dicts) into scipulse.<table> through the ClickHouse HTTP interface.
+
+    Spark's JDBC writer cannot write Array columns to ClickHouse and fails to even resolve the
+    schema of a table that has one (UNRECOGNIZED_SQL_TYPE), so marts with arrays go through
+    JSONEachRow. Dates/timestamps must already be strings ('YYYY-MM-DD', 'YYYY-MM-DD HH:MM:SS').
+    """
+    if not rows:
+        return 0
+    import json
+
+    ch_host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
+    ch_port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
+    ch_db = os.getenv("CLICKHOUSE_DB", "scipulse")
+    user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
+    password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
+    body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode("utf-8")
+    resp = requests.post(
+        f"http://{ch_host}:{ch_port}/",
+        params={"database": ch_db, "query": f"INSERT INTO {table} FORMAT JSONEachRow"},
+        data=body,
+        auth=(user, password),
+        timeout=120,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"ClickHouse HTTP insert error {resp.status_code}: {resp.text}")
+    return len(rows)
+
