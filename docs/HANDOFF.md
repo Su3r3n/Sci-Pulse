@@ -1,24 +1,46 @@
-# Записка для передачи работы: состояние после Волны 1, старт Волны 2
+# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (S3, раунд 1 готов)
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
-`scipulse_part1_agents_plan.md` и `docs/plans/wave2-plan.md` (план Волны 2, ждёт подтверждения владельца).
+`scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
 ## 1. Где мы
 
-- **Волна 1 (S0–S2) слита в `main`** (PR #5, merge-коммит `6822496`) и проверена **вживую** на Windows + Docker Desktop:
-  стек с нуля → сид → CDC → офлайн-сбор → bronze → silver → привязка к проектам → витрины ClickHouse → Grafana.
-- Итог приёмки: **принято с замечаниями, блокеров нет** (`docs/reviews/wave1-acceptance.md`).
-- Волна 2 (S3–S4) **не начата**. Сначала план (`docs/plans/wave2-plan.md`), затем подтверждение владельца, затем кодеры.
+- **Волна 1 (S0–S2) слита в `main`** (PR #5, merge-коммит `6822496`) и проверена **вживую** на Windows + Docker Desktop
+  (стек с нуля → сид → CDC → офлайн-сбор → bronze → silver → привязка → витрины → Grafana). Приёмка: принято с замечаниями.
+- **Волна 2 (S3+S4)**: план **утверждён владельцем 2026-12-02** (`docs/plans/wave2-plan.md`, решения по 7 вопросам внутри).
+  Работа идёт подволнами, всё пока **в ветке `claude/upbeat-goodall-bw07ld`, не в `main`** (PR по Волне 2 ещё не создан;
+  создавать и сливать только по явной команде владельца).
+- **S3, раунд 1 закончен** (прошёл 2 из 3 кругов правок, критик: принять с замечаниями, блокеров нет):
+  - coder-1: снимок реестра из CDC + планировщик (`internal/registry`, `internal/scheduler`), блокировки по источнику на
+    выделенном пуле (`internal/state/lock.go`), флаги `--sources/--until/--lock-wait`, живой кэш в `data/cache/live/`,
+    `CatchUp` через `Metadata`+`ListOffsets` (не возвращает пустой снимок молча).
+  - coder-2: `platform/dq/dq_run.py` (чистый PySpark, наборы `silver_papers`/`gold_post`, база из успешного прогона, lookback 24 ч,
+    `--accept-row-count --approved-by`), `platform/spark/reconcile.py` (`--window`, `--repair` с закрытостью часа по каждому топику).
+  - тестер: независимые тесты (`tests/spark`, `tests/test_harvester_*`), ADR-005 (дополнение), `docs/runbook.md`.
+  - Проверено запусками: `tests/` 71, `platform/spark` 63, `tests/spark` 64, режим `make test` 198 passed, Go 10 пакетов `-race`.
+- **Дальше (по плану, ещё не начато):** P2 Airflow (образ, DAG `scipulse_etl`, `steps.sh`, `maintenance`), P4 Grafana (дашборды, алерты,
+  плагин внутри образа, JMX-агент Debezium), C3 INSPIRE; затем S4: C4 GitHub, P5 (`from_avro` по schema id, таблицы кода), P6 связывание R1–R3, P7 бэкфилл OpenAlex.
+  GH Archive (C6) перенесён в S6.
 
-## 2. Открытые пункты Волны 1 (не блокируют)
+## 2. Открытые пункты (не блокируют)
 
-| Пункт | Суть | Где |
+| Пункт | Суть | Где / владелец |
 | --- | --- | --- |
-| m8 | `from_avro` читает фиксированной схемой `paper.v1`, а не writer-схемой из Schema Registry | `platform/spark/bronze_to_silver.py` |
+| m8 | `from_avro` читает фиксированной схемой `paper.v1`, а не writer-схемой из Schema Registry (закрывается в P5) | `platform/spark/bronze_to_silver.py`, coder-2 |
 | MERGE `OR` | условие `ON ... OR doi OR arxiv_id` может упереться в проверку кардинальности, если дубли уже есть в silver | там же |
-| L6 | Grafana ставит плагин ClickHouse из интернета; без сети перезапускается | `docker-compose.yml` (`GF_INSTALL_PLUGINS`) |
+| L6 | Grafana ставит плагин из интернета; без сети перезапускается (закрывается в P4: образ со встроенным плагином) | `docker-compose.yml`, coder-2 |
 | CONSTRAINTS | `grafana_ro` с `readonly=2` может снимать лимиты запроса; нужен профиль с `CONSTRAINTS` | `platform/clickhouse/00_users.sql` |
 | MinIO | образ `bitnamilegacy/minio` архивный; к релизу выбрать другое S3-хранилище и записать ADR | `docker-compose.yml` |
+| S3-M1 | хвостовой tombstone или маркер транзакции в компактной теме удержит `CatchUp` до лимита (сейчас Debezium в режиме `rewrite` их не пишет) | `internal/registry/reader.go`, coder-1 |
+| S3-M2 | в `--repair` bronze читается трижды без закреплённого снапшота (узкое окно задвоения) | `reconcile.py`, coder-2 |
+| S3-M3 | `--accept-row-count` принимает и падение числа строк; ограничить ростом | `dq_run.py`, coder-2 |
+| S3-M6/M7 | `check_repair_allowed` вызывается только тестами; основной пул pgx без ограничения | coder-2 / coder-1 |
+| Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
+
+**Не проверено живьём (нужен стенд владельца):** `CatchUp` на настоящей компактной теме, блокировки на реальном Postgres с шестью источниками,
+`ENV TZ=UTC` в образе Spark (образ не собирался), `dq_run` целиком на Iceberg с `MERGE`, команды PowerShell из `docs/runbook.md`,
+форма ключа и значения Debezium (`{id}`, `__deleted`) для снимка реестра. Владельцу нужно один раз перенести старые файлы
+`data/cache/<src>/*.json.gz` в `data/cache/live/<src>/` или удалить (см. runbook).
 
 ## 3. Как запускать и проверять
 
@@ -64,7 +86,9 @@
 
 ## 7. Следующий шаг
 
-1. Прочитать `docs/plans/wave2-plan.md`, ответить на вопросы владельцу (раздел 4 «Риски и вопросы к владельцу», 7 вопросов).
-2. Получить подтверждение владельца → запустить `coder-1` и `coder-2` (haiku) по зонам из плана, параллельно.
-3. Тестер (opus) пишет тесты по ТЗ и плану, запускает всё, что можно без Docker; живую проверку делает владелец.
-4. Критик (opus) читает дифф; не больше трёх кругов исправлений, иначе остановиться и принести владельцу суть и варианты.
+1. Прочитать `docs/plans/wave2-plan.md` (раздел 1: задачи P2, P4, C3 следующим раундом S3) и `docs/reviews/wave2-s3-round2-review.md`.
+2. Запустить исполнителей по паттерну `CLAUDE.md`: coder-1 (C3 INSPIRE) и coder-2 (P2 Airflow, P4 Grafana) параллельно на haiku; затем тестер
+   и критик на opus; не больше трёх кругов правок на раунд.
+3. P2/P4 строят образы: **до** написания Dockerfile проверить на стенде владельца `docker pull` базовых образов (Airflow, Grafana); память профиля `full` ≈ 13,3 ГБ при потолке 15 ГБ.
+4. По готовности S3 попросить владельца живую проверку (сценарии «только на стенде владельца» в плане, раздел 5), затем S4.
+5. Когда владелец скажет: создать PR из ветки `claude/upbeat-goodall-bw07ld` в `main` (описание: суть Волны 2/S3, как для PR #5) и слить.
