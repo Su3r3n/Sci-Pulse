@@ -9,12 +9,17 @@ Iceberg lake.ops.reconciliation and ClickHouse ops_reconciliation (read it with 
 
 --tolerance-pct is a percentage of the bronze count (>= 0; 0 = exact match).
 
---repair rebuilds one closed hour (the hour must end at least 15 minutes before the newest bronze
-message; otherwise it is refused, nothing is changed). Order: 1) stage the hour from bronze and check
-that the stage row count equals the bronze message count; 2) only then DELETE the hour from
-live_papers_1m and INSERT ... SELECT from the stage (a short window); 3) check the hour again and
-truncate the stage. Any failure before step 2 leaves live_papers_1m untouched. The stage table is
-shared: do not run two repairs at the same time (the Airflow pool must not allow it).
+--repair rebuilds one closed hour. The hour is closed per topic: for every topic that has messages in
+the hour in bronze or rows in the hour in ClickHouse, the newest bronze message of that topic must be at
+least 15 minutes after the hour end. The newest message of the whole bronze is not used, so a lagging
+topic keeps its hour open and is never deleted from ClickHouse without a replacement in bronze. Otherwise
+the repair is refused and nothing is changed. A topic that has rows in ClickHouse for the hour but no
+messages in bronze is refused too. Order: 1) stage the hour from bronze and check that the stage row count
+equals the bronze message count; 2) only then DELETE the hour rows of the staged topics from
+live_papers_1m (topic IN (...) and the hour) and INSERT ... SELECT from the stage (a short window);
+3) check the hour again and truncate the stage. Any failure before step 2 leaves live_papers_1m untouched;
+a failure inside step 2 leaves the hour empty or partial, and the error message says to rerun --repair.
+The stage table is shared: do not run two repairs at the same time (the Airflow pool must not allow it).
 
 All timestamps are UTC. Values go to Spark and ClickHouse as strings or aware UTC datetimes, never as
 naive datetimes, so the result does not depend on the time zone of the Python process.
@@ -106,15 +111,55 @@ def closed_hours(start: datetime, end: datetime, max_kafka_ts: Optional[datetime
     return hours
 
 
+def _is_closed(hour: datetime, max_kafka_ts: Optional[datetime]) -> bool:
+    """True if `hour` ends at least 15 minutes before `max_kafka_ts` (same rule as closed_hours)."""
+    return max_kafka_ts is not None and max_kafka_ts - LAG >= hour + HOUR
+
+
 def check_repair_allowed(hour: datetime, max_kafka_ts: Optional[datetime]) -> None:
-    """Raise RepairRefused unless `hour` is closed (it ends at least 15 minutes before the newest message)."""
+    """Raise RepairRefused unless `hour` is closed for one given newest message time (single-topic rule)."""
     if max_kafka_ts is None:
         raise RepairRefused("there are no raw.papers.* messages in bronze, nothing to repair")
-    if hour not in closed_hours(hour, hour + HOUR, max_kafka_ts):
+    if not _is_closed(hour, max_kafka_ts):
         raise RepairRefused(
             f"hour {hour.strftime(DT_FORMAT)} is not closed yet: it must end at least 15 minutes before "
             f"the newest bronze message ({max_kafka_ts.strftime(DT_FORMAT)}). Retry later."
         )
+
+
+def check_repair_topics(hour: datetime, max_by_topic: dict, bronze_topics, ch_topics) -> None:
+    """Per-topic guard of --repair (review C). Raise RepairRefused unless `hour` is closed for every affected topic.
+
+    `max_by_topic` maps topic -> newest bronze kafka_ts of that topic (all of its messages, not only this hour).
+    `bronze_topics` are the topics with messages in the hour, `ch_topics` the topics with rows in the hour in
+    ClickHouse. A topic with rows in ClickHouse but no bronze messages in the hour is refused: its rows could
+    not be rebuilt from bronze. Nothing is changed when this raises.
+    """
+    if not max_by_topic:
+        raise RepairRefused("there are no raw.papers.* messages in bronze, nothing to repair")
+    bronze_set, ch_set = set(bronze_topics), set(ch_topics)
+    ch_only = sorted(ch_set - bronze_set)
+    if ch_only:
+        raise RepairRefused(
+            f"topics {', '.join(ch_only)} have rows in ClickHouse for hour {hour.strftime(DT_FORMAT)} "
+            "but no messages in bronze for it; refusing, nothing changed"
+        )
+    not_closed = [
+        f"{t} (newest {max_by_topic[t].strftime(DT_FORMAT) if max_by_topic.get(t) else 'none'})"
+        for t in sorted(bronze_set)
+        if not _is_closed(hour, max_by_topic.get(t))
+    ]
+    if not_closed:
+        raise RepairRefused(
+            f"hour {hour.strftime(DT_FORMAT)} is not closed for: {'; '.join(not_closed)}. It must end at least "
+            "15 minutes before the newest message of each of these topics. Retry later."
+        )
+
+
+def topic_in_list(topics) -> str:
+    """Body of a SQL `topic IN (...)` list with quotes and backslashes escaped (topic names are plain, but
+    they come from bronze, so they are not trusted as SQL)."""
+    return ", ".join("'" + t.replace("\\", "\\\\").replace("'", "\\'") + "'" for t in sorted(topics))
 
 
 def _parse_ts(text: str) -> datetime:
@@ -180,6 +225,18 @@ def _max_kafka_ts(spark) -> Optional[datetime]:
         .collect()[0][0]
     )
     return _parse_ts(text) if text else None
+
+
+def _max_kafka_ts_by_topic(spark) -> dict:
+    """Topic -> newest kafka_ts of that topic (naive UTC), over all its bronze messages."""
+    rows = (
+        spark.table(BRONZE_TABLE)
+        .filter(F.col("topic").startswith(TOPIC_PREFIX))
+        .groupBy("topic")
+        .agg(F.date_format(F.max("kafka_ts"), "yyyy-MM-dd HH:mm:ss").alias("max_ts"))
+        .collect()
+    )
+    return {r["topic"]: _parse_ts(r["max_ts"]) for r in rows if r["max_ts"]}
 
 
 # ---------------------------------------------------------------------------
@@ -272,9 +329,16 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _ch_topics_in_hour(hour: datetime, end: datetime) -> list:
+    rows = ch_query_rows(
+        f"SELECT DISTINCT topic FROM scipulse.live_papers_1m WHERE minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)}"
+    )
+    return [r["topic"] for r in rows]
+
+
 def _repair(spark, hour: datetime) -> int:
     end = hour + HOUR
-    check_repair_allowed(hour, _max_kafka_ts(spark))
+    hour_text = hour.strftime(DT_FORMAT)
 
     # One stage row per bronze message: minute by Kafka time, source = topic suffix.
     stage = (
@@ -287,6 +351,15 @@ def _repair(spark, hour: datetime) -> int:
             F.regexp_extract(F.col("topic"), r"^raw\.papers\.(.+)$", 1).alias("source"),
         )
     )
+    # Closure is checked per topic: every topic with messages in the hour (bronze) or rows in the hour
+    # (ClickHouse) must be closed in bronze. Nothing is changed while this can still refuse.
+    bronze_topics = [r["topic"] for r in stage.select("topic").distinct().collect()]
+    check_repair_topics(hour, _max_kafka_ts_by_topic(spark), bronze_topics, _ch_topics_in_hour(hour, end))
+    if not bronze_topics:
+        print(f"reconcile repair: hour={hour_text} has no bronze messages and no ClickHouse rows, nothing to repair")
+        return 0
+    topics_sql = topic_in_list(bronze_topics)
+
     # Step 1: stage the hour and verify it. live_papers_1m is not touched yet.
     staged = stage.count()
     ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
@@ -296,37 +369,51 @@ def _repair(spark, hour: datetime) -> int:
         mode="append",
         properties=ch_jdbc_props(),
     )
-    in_stage = int(ch_query_rows(f"SELECT count() AS cnt FROM scipulse.{STAGE_TABLE}")[0]["cnt"])
+    in_stage = int(
+        ch_query_rows(
+            f"SELECT count() AS cnt FROM scipulse.{STAGE_TABLE} "
+            f"WHERE minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)}"
+        )[0]["cnt"]
+    )
     if in_stage != staged:
         raise RuntimeError(
-            f"stage has {in_stage} rows for hour {hour.strftime(DT_FORMAT)}, bronze has {staged} messages; "
+            f"stage has {in_stage} rows for hour {hour_text}, bronze has {staged} messages; "
             "live_papers_1m is unchanged"
         )
 
-    # Step 2: the only window in which the hour is empty. DELETE and INSERT run back to back.
-    ch_http_exec(
-        "ALTER TABLE scipulse.live_papers_1m DELETE WHERE "
-        f"minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)} SETTINGS mutations_sync = 2"
-    )
-    ch_http_exec(
-        f"INSERT INTO scipulse.live_papers_1m SELECT minute, topic, source, countState(), now64(3) "
-        f"FROM scipulse.{STAGE_TABLE} GROUP BY minute, topic, source"
-    )
+    # Step 2: the only window in which the hour is empty. DELETE only the staged topics of the hour,
+    # then INSERT from the stage. A failure here leaves the hour empty or partial: say how to recover.
+    try:
+        ch_http_exec(
+            "ALTER TABLE scipulse.live_papers_1m DELETE WHERE "
+            f"minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)} AND topic IN ({topics_sql}) "
+            "SETTINGS mutations_sync = 2"
+        )
+        ch_http_exec(
+            f"INSERT INTO scipulse.live_papers_1m SELECT minute, topic, source, countState(), now64(3) "
+            f"FROM scipulse.{STAGE_TABLE} GROUP BY minute, topic, source"
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"repair of hour {hour_text} failed in DELETE/INSERT ({type(exc).__name__}: {exc}); this hour of "
+            f"live_papers_1m may be EMPTY or partial. Rerun: reconcile.py --repair --hour '{hour_text}' "
+            "(the stage is kept)"
+        ) from exc
 
     # Step 3: the hour must hold exactly the bronze count now. The stage is kept on failure for a rerun.
     live = int(
         ch_query_rows(
             "SELECT countMerge(events) AS cnt FROM scipulse.live_papers_1m "
-            f"WHERE minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)}"
+            f"WHERE minute >= {_ch_dt(hour)} AND minute < {_ch_dt(end)} AND topic IN ({topics_sql})"
         )[0]["cnt"]
     )
     if live != staged:
         raise RuntimeError(
-            f"after repair hour {hour.strftime(DT_FORMAT)} has {live} messages, bronze has {staged}; "
-            "rerun --repair (the stage is kept)"
+            f"after repair hour {hour_text} has {live} messages, bronze has {staged}; "
+            f"rerun --repair --hour '{hour_text}' (the stage is kept)"
         )
     ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
-    print(f"reconcile repair: hour={hour.strftime(DT_FORMAT)} bronze_messages={staged} live_messages={live}")
+    print(f"reconcile repair: hour={hour_text} bronze_messages={staged} live_messages={live}")
     return 0
 
 

@@ -7,7 +7,15 @@ import pytest
 
 pytest.importorskip("pyspark")  # reconcile imports common, which imports pyspark
 
-from reconcile import RepairRefused, check_repair_allowed, classify, closed_hours, main  # noqa: E402
+from reconcile import (  # noqa: E402
+    RepairRefused,
+    check_repair_allowed,
+    check_repair_topics,
+    classify,
+    closed_hours,
+    main,
+    topic_in_list,
+)
 
 
 def dt(text):
@@ -72,6 +80,51 @@ def test_repair_refuses_open_hour():
 def test_repair_refuses_when_bronze_is_empty():
     with pytest.raises(RepairRefused, match="no raw.papers"):
         check_repair_allowed(dt("2026-12-01 10:00"), None)
+
+
+HOUR_10 = dt("2026-12-01 10:00")
+ARXIV, OPENALEX = "raw.papers.arxiv", "raw.papers.openalex"
+
+
+def test_repair_per_topic_lagging_topic_keeps_hour_open():
+    # arxiv is far ahead, openalex has messages in the hour but its newest one is still inside it.
+    # The global newest message (arxiv 11:30) would close the hour; per topic it must not (review C).
+    max_by_topic = {ARXIV: dt("2026-12-01 11:30"), OPENALEX: dt("2026-12-01 10:30")}
+    with pytest.raises(RepairRefused, match="not closed for: raw.papers.openalex"):
+        check_repair_topics(HOUR_10, max_by_topic, [ARXIV, OPENALEX], [ARXIV])
+
+
+def test_repair_per_topic_ch_rows_count_as_affected_topics():
+    # openalex has no bronze messages in the hour but has rows in ClickHouse for it: refused, nothing deleted.
+    max_by_topic = {ARXIV: dt("2026-12-01 11:30"), OPENALEX: dt("2026-12-01 12:00")}
+    with pytest.raises(RepairRefused, match="topics raw.papers.openalex have rows in ClickHouse"):
+        check_repair_topics(HOUR_10, max_by_topic, [ARXIV], [ARXIV, OPENALEX])
+
+
+def test_repair_per_topic_allows_hour_when_every_affected_topic_is_closed():
+    max_by_topic = {ARXIV: dt("2026-12-01 11:15"), OPENALEX: dt("2026-12-01 11:20")}
+    check_repair_topics(HOUR_10, max_by_topic, [ARXIV, OPENALEX], [ARXIV, OPENALEX])  # no exception
+    # Topics outside the hour do not block it: a topic with no messages in the hour is not affected.
+    max_by_topic[OPENALEX] = dt("2026-12-01 10:10")
+    check_repair_topics(HOUR_10, max_by_topic, [ARXIV], [ARXIV])  # no exception
+
+
+def test_repair_per_topic_boundary_is_fifteen_minutes():
+    max_by_topic = {ARXIV: dt("2026-12-01 11:14")}
+    with pytest.raises(RepairRefused, match="not closed"):
+        check_repair_topics(HOUR_10, max_by_topic, [ARXIV], [])
+    max_by_topic[ARXIV] = dt("2026-12-01 11:15")
+    check_repair_topics(HOUR_10, max_by_topic, [ARXIV], [])
+
+
+def test_repair_per_topic_refuses_without_bronze():
+    with pytest.raises(RepairRefused, match="no raw.papers"):
+        check_repair_topics(HOUR_10, {}, [], [])
+
+
+def test_topic_in_list_escapes_quotes_and_backslashes():
+    assert topic_in_list([ARXIV, OPENALEX]) == "'raw.papers.arxiv', 'raw.papers.openalex'"
+    assert topic_in_list(["raw.papers.a'b\\c"]) == "'raw.papers.a\\'b\\\\c'"
 
 
 def test_usage_error_exits_with_one():

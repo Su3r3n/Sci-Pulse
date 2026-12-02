@@ -151,3 +151,77 @@ def test_baseline_is_none_without_a_successful_run(spark):
     dq = _dq_rows(spark, [("B", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", False, "rows=1 prev=5", t1)])
     assert dq_run.successful_baseline(dq, "silver_papers") is None
     assert dq_run.successful_baseline(_dq_rows(spark, []), "silver_papers") is None
+
+
+def test_lookback_checks_rows_collected_before_since_but_merged_after(spark):
+    # Collected 2 h before "since" (merged into silver after it): inside the 24 h lookback, so checked.
+    # Collected 30 h before "since": outside the lookback, not checked (the lookback is the only reach back).
+    since = datetime(2026, 12, 1, 12)
+    rows = _clean_rows() + [
+        Row(paper_key="10.1000/late", source_ids={"openalex": "l"}, doi="10.1000/late", title=None, published_at=_ts("2020-01-01"), cited_by_count=0,
+            ingested_at=datetime(2026, 12, 1, 10), updated_at=datetime(2026, 12, 1, 10)),
+        Row(paper_key="10.1000/older", source_ids={"openalex": "o"}, doi="10.1000/older", title=None, published_at=_ts("2020-01-01"), cited_by_count=0,
+            ingested_at=datetime(2026, 11, 30, 6), updated_at=datetime(2026, 11, 30, 6)),
+    ]
+    tables = {"silver_papers": _silver(spark, rows)}
+    with_lookback = dq_run.run_suite(spark, "silver_papers", tables, THRESHOLDS, {}, TODAY, since=since)
+    assert _failed(with_lookback) == ["not_null:title"]
+    assert "lookback_h=24" in next(r for r in with_lookback if r["expectation"] == "not_null:title")["observed"]
+    no_lookback = dq_run.run_suite(
+        spark, "silver_papers", tables, {"silver_papers": {**THRESHOLDS["silver_papers"], "row_checks_lookback_hours": 0}}, {}, TODAY, since=since
+    )
+    assert _failed(no_lookback) == []
+
+
+def test_lookback_is_read_from_thresholds():
+    assert THRESHOLDS["silver_papers"]["row_checks_lookback_hours"] == 24
+
+
+def test_accept_row_count_passes_and_becomes_the_baseline(spark):
+    t1, t2 = datetime(2026, 12, 1, 10), datetime(2026, 12, 1, 11)
+    tables = {"silver_papers": _silver(spark, _clean_rows())}  # 3 rows
+    failing = dq_run.run_suite(spark, "silver_papers", tables, THRESHOLDS, {"silver_papers": 1}, TODAY)  # 200 %
+    row = lambda res: next(r for r in res if r["expectation"] == dq_run.ROW_COUNT_EXPECTATION)
+    assert row(failing)["success"] is False
+    accepted = dq_run.accept_row_count(
+        [{"suite": "silver_papers", "ts": t2, **r} for r in failing], "alice.ops"
+    )
+    assert row(accepted)["success"] is True
+    assert row(accepted)["observed"].startswith("rows=3 prev=1") and "approved_by=alice.ops accepted=1" in row(accepted)["observed"]
+    # The other expectations are untouched by the acceptance.
+    assert [r["success"] for r in accepted if r["expectation"] != dq_run.ROW_COUNT_EXPECTATION] == [
+        r["success"] for r in failing if r["expectation"] != dq_run.ROW_COUNT_EXPECTATION
+    ]
+    # Written as the run's results, the accepted run is the baseline for the next gate (rows=3), and the
+    # earlier failed attempt is not used.
+    dq = _dq_rows(spark, [
+        ("B", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", True, "rows=9 prev=2", t1),
+        ("B", "silver_papers", "not_null:title", "error", False, "nulls=1 scope=all", t1),  # failed attempt
+        ("A", "silver_papers", dq_run.ROW_COUNT_EXPECTATION, "error", True, "rows=2 prev=none", t1),
+    ] + [
+        ("ACC", "silver_papers", r["expectation"], r["severity"], r["success"], r["observed"], t2)
+        for r in accepted
+    ])
+    ts, rows_base = dq_run.successful_baseline(dq, "silver_papers")
+    assert ts == t2 and rows_base == 3
+
+
+def test_accept_row_count_does_not_touch_other_suites():
+    results = [{"suite": "gold_post", "expectation": dq_run.ROW_COUNT_EXPECTATION, "severity": "warn", "success": False, "observed": "rows=1"}]
+    assert dq_run.accept_row_count(results, "bob") == results
+
+
+@pytest.mark.parametrize(
+    "suites, extra",
+    [
+        ("silver_papers", ["--accept-row-count"]),  # flag without its approver
+        ("silver_papers", ["--approved-by", "alice"]),  # approver without the flag
+        ("silver_papers", ["--accept-row-count", "--approved-by", "a b"]),  # not a valid name
+        ("gold_post", ["--accept-row-count", "--approved-by", "alice"]),  # not the silver baseline
+    ],
+)
+def test_accept_flags_usage_errors_exit_with_two(suites, extra):
+    argv = ["--suites", suites, "--run-id", "r1", "--dag-run-id", "d1", *extra]
+    with pytest.raises(SystemExit) as exc:
+        dq_run.main(argv)
+    assert exc.value.code == 2

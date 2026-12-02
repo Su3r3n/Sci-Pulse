@@ -17,6 +17,22 @@ snapshots would give. An incremental read by snapshot fails on MERGE, so the tim
 Uniqueness and row count still run over the whole table. The first run (no successful run yet) checks all rows.
 Owner decision: ADR-005 follow-up.
 
+Lookback (review E): ingested_at is the time the harvester collected a row, not the time it reached silver.
+A row collected before "since" but merged into silver after it (Kafka -> bronze -> silver lag, a retry of
+bronze_to_silver, a replayed offline cache) keeps an old ingested_at and would never be checked. So the
+row-level checks start at since - row_checks_lookback_hours (thresholds.yaml, default 24 h). The lookback
+must be longer than the largest such lag; a silver write-time column would remove the need for it (ADR-005).
+
+Owner acceptance of a legitimate row-count jump (review F): `--accept-row-count --approved-by <who>` makes
+row_count_change of silver_papers pass in this run. The run then records the current row count as the new
+baseline, with "approved_by=<who> accepted=1" in observed (audit in lake.ops.dq_results and ops_dq_results,
+both with the run time in ts). Without both flags the behaviour is unchanged; one flag without the other is
+a usage error (exit 2). The accepted run only becomes the baseline if its other error-level checks pass.
+
+--run-id must be unique for every attempt of the Airflow task (for example dag_run_id + try_number). The
+baseline excludes every run_id that has an error-level failure, so a retry that reuses the failed attempt's
+run_id is excluded together with it, and the gate can fail for the wrong reason.
+
 Exit codes: 0 - all passed or only warn-level failures; 1 - error-level failure with --fail-on error;
 2 - infrastructure error (Spark, Iceberg, ClickHouse). Usage errors are reported by argparse with exit code 2 too:
 the message is on stderr and starts with "usage:", so tell them apart from infrastructure errors by that text.
@@ -50,6 +66,8 @@ THRESHOLDS_PATH = Path(__file__).with_name("thresholds.yaml")
 DOI_PATTERN = r"^10\.\d{4,9}/\S+$"
 ROW_COUNT_EXPECTATION = "row_count_change"
 DT_SPARK_FORMAT = "yyyy-MM-dd HH:mm:ss"
+DEFAULT_LOOKBACK_HOURS = 24
+APPROVER_PATTERN = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")  # no spaces or '=': observed stays key=value parseable
 
 RESULT_SCHEMA = T.StructType(
     [
@@ -81,17 +99,24 @@ def utc_today() -> date:
 # ---------------------------------------------------------------------------
 
 
-def _changed_rows(papers: DataFrame, since: Optional[datetime]) -> DataFrame:
+def _changed_rows(papers: DataFrame, since: Optional[datetime], lookback_hours: int = 0) -> DataFrame:
+    """Rows ingested or updated after `since` minus `lookback_hours` (review E: see the module docstring)."""
     if since is None:
         return papers
-    lit = F.lit(since.strftime("%Y-%m-%d %H:%M:%S")).cast("timestamp")  # string cast: session zone (UTC)
+    start = since - timedelta(hours=lookback_hours)
+    lit = F.lit(start.strftime("%Y-%m-%d %H:%M:%S")).cast("timestamp")  # string cast: session zone (UTC)
     return papers.filter((F.col("ingested_at") > lit) | (F.col("updated_at") > lit))
 
 
 def _silver_papers_checks(tables, thresholds, prev_rows, today, since=None):
     papers = tables["silver_papers"]
-    changed = _changed_rows(papers, since)
-    scope = "all" if since is None else f"since={since.strftime('%Y-%m-%d %H:%M:%S')}"
+    lookback = int(thresholds.get("row_checks_lookback_hours", DEFAULT_LOOKBACK_HOURS))
+    changed = _changed_rows(papers, since, lookback)
+    scope = (
+        "all"
+        if since is None
+        else f"since={since.strftime('%Y-%m-%d %H:%M:%S')} lookback_h={lookback}"
+    )
     out = []
     # ТЗ §8.3 пишет source_id; в silver.papers такой колонки нет, есть map source_ids (§6.3).
     # Проверяем source_ids: не NULL и не пустой.
@@ -192,6 +217,20 @@ def run_suite(
         {"expectation": name, "severity": severity, "success": bool(ok), "observed": str(observed)}
         for name, ok, observed in checks
     ]
+
+
+def accept_row_count(results: list, approved_by: str) -> list:
+    """Owner acceptance (--accept-row-count, review F): row_count_change of silver_papers passes.
+
+    The observed text keeps the real numbers and adds the approver, so the audit row shows both. Other
+    expectations are returned unchanged. Returns new dicts; `results` is not modified.
+    """
+    out = []
+    for r in results:
+        if r["suite"] == "silver_papers" and r["expectation"] == ROW_COUNT_EXPECTATION:
+            r = {**r, "success": True, "observed": f"{r['observed']} approved_by={approved_by} accepted=1"}
+        out.append(r)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +336,8 @@ def _run(suites: list, args) -> int:
                 results.append(
                     {"run_id": args.run_id, "dag_run_id": args.dag_run_id, "suite": suite, "ts": ts, **r}
                 )
+        if args.accept_row_count:
+            results = accept_row_count(results, args.approved_by)
         write_results(spark, results)
     finally:
         spark.stop()
@@ -312,18 +353,35 @@ def _run(suites: list, args) -> int:
     return 0
 
 
+def _approver(text: str) -> str:
+    if not APPROVER_PATTERN.match(text):
+        raise argparse.ArgumentTypeError("--approved-by: 1-64 characters of letters, digits and . _ @ -")
+    return text
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description="Run DQ suites over silver/gold tables")
     parser.add_argument("--suites", required=True, help=f"comma-separated: {', '.join(SUITES)}")
     parser.add_argument("--fail-on", choices=["error", "never"], default="error")
-    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--run-id", required=True, help="unique per attempt, e.g. dag_run_id + try_number")
     parser.add_argument("--dag-run-id", required=True)
+    parser.add_argument(
+        "--accept-row-count",
+        action="store_true",
+        help="owner acceptance: row_count_change of silver_papers passes and the current count becomes the baseline "
+        "(needs --approved-by)",
+    )
+    parser.add_argument("--approved-by", type=_approver, default=None, help="who approved --accept-row-count")
     args = parser.parse_args(argv)
 
     suites = [s.strip() for s in args.suites.split(",") if s.strip()]
     unknown = [s for s in suites if s not in SUITES]
     if not suites or unknown:
         parser.error(f"unknown or empty suites: {unknown or args.suites!r}")
+    if args.accept_row_count != (args.approved_by is not None):
+        parser.error("--accept-row-count and --approved-by must be used together")
+    if args.accept_row_count and "silver_papers" not in suites:
+        parser.error("--accept-row-count applies to the silver_papers suite")
 
     try:
         return _run(suites, args)
