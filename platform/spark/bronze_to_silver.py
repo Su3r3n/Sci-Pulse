@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from pyspark.sql import Window, functions as F
 from pyspark.sql.avro.functions import from_avro
+from paper_merge import dedup_batch
 from common import (
     ensure_tables,
     get_latest_snapshot_id,
@@ -193,37 +194,12 @@ def main() -> None:
         "topic_l2", F.coalesce(F.col("topic_l2"), F.lit("General"))
     )
 
-    # Deduplicate within batch by paper_key, keeping latest updated_at
-    w_dedup = Window.partitionBy("paper_key").orderBy(
-        F.col("updated_at").desc(), F.col("ingested_at").desc()
-    )
+    # Records of one paper from several sources are merged (sources union, authors with ORCID,
+    # comments/journal_ref from arXiv, max cited_by_count), not reduced to a single winner (§6.5).
     updates = (
-        norm.withColumn("rn", F.row_number().over(w_dedup))
-        .filter(F.col("rn") == 1)
-        .select(
-            F.col("paper_key"),
-            F.col("doi_clean").alias("doi"),
-            F.col("arxiv_clean").alias("arxiv_id"),
-            F.array(F.col("source")).alias("sources"),
-            F.map_from_arrays(F.array(F.col("source")), F.array(F.col("source_id"))).alias(
-                "source_ids"
-            ),
-            F.col("title"),
-            F.col("abstract"),
-            F.col("comments"),
-            F.col("journal_ref"),
-            F.col("authors"),
-            F.col("topics"),
-            F.col("topic_l1"),
-            F.col("topic_l2"),
-            F.col("published_at"),
-            F.col("updated_at"),
-            F.col("cited_by_count"),
-            F.col("links"),
-            F.col("ingested_at"),
-            F.array().cast("array<string>").alias("project_slugs"),
-            F.array().cast("array<string>").alias("repo_links"),
-        )
+        dedup_batch(norm)
+        .withColumn("project_slugs", F.array().cast("array<string>"))
+        .withColumn("repo_links", F.array().cast("array<string>"))
     )
 
     updates.createOrReplaceTempView("paper_updates")
@@ -239,7 +215,11 @@ def main() -> None:
           t.doi            = coalesce(s.doi, t.doi),
           t.arxiv_id       = coalesce(s.arxiv_id, t.arxiv_id),
           t.sources        = array_distinct(concat(t.sources, s.sources)),
-          t.source_ids     = map_concat(t.source_ids, s.source_ids),
+          -- ключи, которые уже есть в новой карте, вытесняются новыми (иначе DUPLICATED_MAP_KEY)
+          t.source_ids     = map_concat(
+                               map_filter(coalesce(t.source_ids, cast(map() AS map<string, string>)),
+                                          (k, v) -> NOT array_contains(map_keys(s.source_ids), k)),
+                               s.source_ids),
           t.title          = CASE WHEN s.updated_at >= t.updated_at THEN s.title ELSE t.title END,
           t.abstract       = CASE WHEN s.updated_at >= t.updated_at THEN coalesce(s.abstract, t.abstract) ELSE t.abstract END,
           t.comments       = coalesce(s.comments, t.comments),

@@ -1,8 +1,12 @@
 CREATE DATABASE IF NOT EXISTS scipulse;
 
+-- readonly = 2, а не 1: плагин Grafana для ClickHouse в каждом запросе выставляет max_execution_time,
+-- а в режиме readonly = 1 любые настройки менять нельзя (code 164). Запись всё равно запрещена: выданы только SELECT.
 CREATE USER IF NOT EXISTS grafana_ro
   IDENTIFIED WITH plaintext_password BY '${CLICKHOUSE_GRAFANA_PASSWORD}'
-  SETTINGS readonly = 1;
+  SETTINGS readonly = 2;
+-- CREATE ... IF NOT EXISTS не меняет уже существующего пользователя, поэтому настройка задаётся ещё и явно.
+ALTER USER grafana_ro SETTINGS readonly = 2;
 
 GRANT SELECT ON scipulse.dm_research_trends TO grafana_ro;
 GRANT SELECT ON scipulse.dm_hep_software_impact TO grafana_ro;
