@@ -5,16 +5,7 @@ from datetime import datetime
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
-from pyspark.sql import SparkSession  # noqa: E402
-
 from paper_merge import dedup_batch  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def spark():
-    s = SparkSession.builder.master("local[1]").appName("paper-merge-test").config("spark.ui.enabled", "false").getOrCreate()
-    yield s
-    s.stop()
 
 
 SCHEMA = (

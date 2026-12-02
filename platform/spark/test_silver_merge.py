@@ -5,8 +5,6 @@ that is already in `source_ids` failed with DUPLICATED_MAP_KEY. Needs the Iceber
 set ICEBERG_JAR (or run inside the spark image, where it is on the classpath); otherwise skipped.
 """
 
-import glob
-import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -14,14 +12,14 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("pyspark")
-from pyspark.sql import SparkSession, functions as F  # noqa: E402
+from pyspark.sql import functions as F  # noqa: E402
 
 from paper_merge import dedup_batch  # noqa: E402
 
 HERE = Path(__file__).parent
-JAR = os.environ.get("ICEBERG_JAR") or next(iter(glob.glob("/opt/spark/jars/iceberg-spark-runtime*.jar")), None)
+from conftest import HAS_ICEBERG  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not JAR or not Path(JAR).exists(), reason="Iceberg runtime jar not available")
+pytestmark = pytest.mark.skipif(not HAS_ICEBERG, reason="Iceberg runtime jar not available")
 
 SCHEMA = (
     "paper_key string, source string, source_id string, doi_clean string, arxiv_clean string, title string, "
@@ -41,26 +39,6 @@ def _row(source, sid, updated, title, **kw):
     )
 
 
-@pytest.fixture()
-def spark(tmp_path):
-    # getOrCreate() would silently reuse a session built by another test module without the Iceberg catalog
-    active = SparkSession.getActiveSession()
-    if active is not None:
-        active.stop()
-    builder = (
-        SparkSession.builder.master("local[2]").appName("silver-merge-test")
-        .config("spark.jars", JAR).config("spark.ui.enabled", "false")
-        .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
-        .config("spark.sql.catalog.lake", "org.apache.iceberg.spark.SparkCatalog")
-        .config("spark.sql.catalog.lake.type", "hadoop")
-        .config("spark.sql.catalog.lake.warehouse", str(tmp_path / "wh"))
-        .config("spark.sql.session.timeZone", "UTC")
-    )
-    s = builder.getOrCreate()
-    yield s
-    s.stop()
-
-
 def _merge(spark, rows):
     upd = (
         dedup_batch(spark.createDataFrame(rows, SCHEMA))
@@ -76,6 +54,7 @@ def test_second_merge_unions_sources_and_keeps_arxiv_fields(spark):
     common = (HERE / "common.py").read_text()
     ddl = re.search(r"CREATE TABLE IF NOT EXISTS lake\.silver\.papers \(.*?PARTITIONED BY \(months\(published_at\)\)", common, re.S).group(0)
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.silver")
+    spark.sql("DROP TABLE IF EXISTS lake.silver.papers")
     spark.sql(ddl)
 
     _merge(spark, [_row("openalex", "W1", datetime(2026, 1, 1), "OA", orcid="0000-1", cites=7)])
