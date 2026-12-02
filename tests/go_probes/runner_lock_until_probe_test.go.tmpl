@@ -1,0 +1,148 @@
+// Contract probes for the source lock and --until in services/harvester-go/internal/runner
+// (tester, wave 2 / S3 round 1).
+//
+// Not compiled as part of tests/ (.tmpl). tests/test_harvester_contract_probes.py injects it into the
+// runner package with `go test -overlay`; nothing is written into services/.
+//
+// Contract (docs/plans/wave2-plan.md, section 2):
+//   - state.Locker.TryLock(ctx, source) (unlock func(), ok bool, err error)
+//   - a lock not acquired within --lock-wait is an error (exit 1), the batch is not run;
+//   - --until T: the source is skipped when last_success_at >= T, otherwise one full pass;
+//   - --until is ignored with --offline (R6).
+//
+// The probe uses its own counting source and sink (no helpers from coder test files).
+package runner
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/sink"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
+)
+
+type contractSource struct{ fetches atomic.Int32 }
+
+func (s *contractSource) Name() string { return "openalex" }
+
+func (s *contractSource) Fetch(_ context.Context, _ source.Job) (<-chan source.RawRecord, error) {
+	s.fetches.Add(1)
+	ch := make(chan source.RawRecord)
+	close(ch)
+	return ch, nil
+}
+
+type contractSink struct{}
+
+func (contractSink) ProduceBatch(context.Context, []sink.BatchItem) error { return nil }
+func (contractSink) Flush(context.Context) error                          { return nil }
+func (contractSink) Close() error                                         { return nil }
+
+var contractJob = source.Job{Source: "openalex"}
+
+func contractRunner(src *contractSource, st state.Store, cfg Config) *Runner {
+	cfg.BatchSize = 10
+	cfg.Jobs = func() map[string][]source.Job { return map[string][]source.Job{"openalex": {contractJob}} }
+	m := metrics.New(prometheus.NewRegistry())
+	return New([]source.Source{src}, nil, st, contractSink{}, m, nil, cfg)
+}
+
+func TestContractLockHeldElsewhereFailsWithoutRunning(t *testing.T) {
+	locker := state.NewMemoryLocker()
+	unlockOther, ok, err := locker.TryLock(context.Background(), "openalex")
+	if err != nil || !ok {
+		t.Fatalf("first holder must get the lock: ok=%v err=%v", ok, err)
+	}
+	src := &contractSource{}
+	r := contractRunner(src, state.NewMemoryStore(), Config{Locker: locker, LockWait: 60 * time.Millisecond, LockRetry: 10 * time.Millisecond})
+	start := time.Now()
+	err = r.RunOnce(context.Background())
+	if err == nil {
+		t.Fatal("RunOnce must fail when the lock is not acquired within --lock-wait (exit 1)")
+	}
+	if !errors.Is(err, ErrLockTimeout) {
+		t.Logf("note: error does not wrap ErrLockTimeout: %v", err)
+	}
+	if src.fetches.Load() != 0 {
+		t.Fatalf("second holder must not run the batch, fetches=%d", src.fetches.Load())
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("lock wait not bounded by --lock-wait: %s", time.Since(start))
+	}
+
+	unlockOther()
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("after the other holder released, RunOnce must succeed: %v", err)
+	}
+	if src.fetches.Load() == 0 {
+		t.Fatal("after release the batch must run")
+	}
+	// The runner must release its own lock at the end of the batch.
+	u, ok, err := locker.TryLock(context.Background(), "openalex")
+	if err != nil || !ok {
+		t.Fatalf("lock must be free after the batch: ok=%v err=%v", ok, err)
+	}
+	u()
+}
+
+func TestContractLockIsPerSource(t *testing.T) {
+	locker := state.NewMemoryLocker()
+	u, ok, _ := locker.TryLock(context.Background(), "arxiv")
+	if !ok {
+		t.Fatal("arxiv lock")
+	}
+	defer u()
+	src := &contractSource{}
+	r := contractRunner(src, state.NewMemoryStore(), Config{Locker: locker, LockWait: 50 * time.Millisecond, LockRetry: 10 * time.Millisecond})
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("a lock on arxiv must not block openalex: %v", err)
+	}
+}
+
+func saveSuccess(t *testing.T, st state.Store, at time.Time) {
+	t.Helper()
+	if err := st.SaveCursor(context.Background(), state.Cursor{Source: "openalex", Scope: contractJob.Scope(),
+		CursorValue: "c", LastSuccessAt: &at, UpdatedAt: at}); err != nil {
+		t.Fatalf("SaveCursor: %v", err)
+	}
+}
+
+func TestContractUntil(t *testing.T) {
+	until := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		success  *time.Time
+		offline  bool
+		wantRuns bool
+	}{
+		{"no cursor runs", nil, false, true},
+		{"older than until runs", ptr(until.Add(-time.Second)), false, true},
+		{"equal to until is skipped (>=)", ptr(until), false, false},
+		{"newer than until is skipped", ptr(until.Add(time.Hour)), false, false},
+		{"offline ignores until", ptr(until.Add(time.Hour)), true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewMemoryStore()
+			if tc.success != nil {
+				saveSuccess(t, st, *tc.success)
+			}
+			src := &contractSource{}
+			r := contractRunner(src, st, Config{Until: until, Offline: tc.offline, Locker: state.NewMemoryLocker(), LockWait: time.Second})
+			if err := r.RunOnce(context.Background()); err != nil {
+				t.Fatalf("RunOnce: %v", err)
+			}
+			if ran := src.fetches.Load() > 0; ran != tc.wantRuns {
+				t.Fatalf("ran=%v, want %v", ran, tc.wantRuns)
+			}
+		})
+	}
+}
+
+func ptr(t time.Time) *time.Time { return &t }
