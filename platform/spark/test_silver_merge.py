@@ -43,6 +43,10 @@ def _row(source, sid, updated, title, **kw):
 
 @pytest.fixture()
 def spark(tmp_path):
+    # getOrCreate() would silently reuse a session built by another test module without the Iceberg catalog
+    active = SparkSession.getActiveSession()
+    if active is not None:
+        active.stop()
     builder = (
         SparkSession.builder.master("local[2]").appName("silver-merge-test")
         .config("spark.jars", JAR).config("spark.ui.enabled", "false")
