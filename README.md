@@ -53,6 +53,7 @@ docker run --rm --network scipulse_scipulse -v "$PWD/reference:/r:ro" \
   удалите всё, кроме файлов `0*_*` (иначе офлайн-демо будет собирать десятки тысяч записей и упрётся в память).
 - **MinIO:** образы `minio/minio` и `quay.io` недоступны, используется архивный `bitnamilegacy/minio` ([решение для релиза нужно отдельным ADR]).
 - **Windows:** в репозитории есть `.gitattributes`, фиксирующий окончания строк LF (иначе bash-скрипты в контейнерах падают).
-  Если файлы уже были скачаны с CRLF: `git config core.autocrlf false`, затем `git rm -rf --cached . && git reset --hard`.
+  Если файлы уже были скачаны с CRLF: `git config core.autocrlf false`, затем `git rm -rf --cached . && git reset --hard`
+  (**внимание:** `reset --hard` стирает несохранённые локальные правки отслеживаемых файлов; `.env` не затрагивается).
 - **Grafana** при старте ставит плагин ClickHouse из интернета; без сети она перезапускается.
 - Dockerfile Spark и Go-сервисов скачивают зависимости при сборке, поэтому первой сборке нужен доступ в интернет.
