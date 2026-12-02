@@ -6,6 +6,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, StringType
 
 from common import ch_jdbc_props, ch_jdbc_url, ensure_tables, get_spark
+from project_match import match_projects as match_projects_py
 from repo_names import GH_REPO_PATTERN, normalize_repo
 
 # M4: generic JDBC не мапит Array(String) из ClickHouse (java.sql.Types.ARRAY).
@@ -42,10 +43,10 @@ def load_projects(spark, jdbc_url: str, props: dict):
 
 def main() -> None:
     spark = get_spark("scipulse-enrich-projects")
-    # UDF выполняются на executor-ах: модуль repo_names должен быть доступен там.
-    spark.sparkContext.addPyFile(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo_names.py")
-    )
+    # UDF выполняются на executor-ах: модули repo_names и project_match должны быть доступны там.
+    here = os.path.dirname(os.path.abspath(__file__))
+    spark.sparkContext.addPyFile(os.path.join(here, "repo_names.py"))
+    spark.sparkContext.addPyFile(os.path.join(here, "project_match.py"))
     ensure_tables(spark)
 
     jdbc_url = ch_jdbc_url()
@@ -92,47 +93,24 @@ def main() -> None:
         return sorted(found)
 
     @F.udf(ArrayType(StringType()))
-    def match_projects(title, abstract, topics, matched_repos):
-        slugs = set()
-        for repo in matched_repos or []:
-            entry = repo_to_slug.get(repo.lower())
-            if entry:
-                slugs.add(entry[1])
-
-        haystack = f"{title or ''} {abstract or ''}".lower()
-        paper_topics = {t.lower() for t in (topics or []) if t}
-        for p in projects:
-            if any(kw in haystack for kw in p["keywords"]):
-                slugs.add(p["slug"])
-            elif any(tp in paper_topics for tp in p["topics"]):
-                slugs.add(p["slug"])
-        return sorted(slugs)
+    def match_projects(title, abstract, matched_repos):
+        repo_slugs = [repo_to_slug[r.lower()][1] for r in (matched_repos or []) if r.lower() in repo_to_slug]
+        return match_projects_py(title, abstract, repo_slugs, projects)
 
     papers = spark.table("lake.silver.papers")
+    # Результат - функция от (статья, реестр), поэтому значения ЗАМЕНЯЮТСЯ, а не дописываются:
+    # повторный запуск после правки реестра или правил убирает устаревшие привязки.
     enriched = (
         papers.withColumn(
             "new_repos", match_repos(F.col("links"), F.col("comments"), F.col("abstract"))
         )
-        .withColumn(
-            "new_slugs",
-            match_projects(F.col("title"), F.col("abstract"), F.col("topics"), F.col("new_repos")),
-        )
-        .filter((F.size("new_repos") > 0) | (F.size("new_slugs") > 0))
+        .withColumn("new_slugs", match_projects(F.col("title"), F.col("abstract"), F.col("new_repos")))
         .select(
             "paper_key",
-            F.array_distinct(F.concat(F.coalesce("repo_links", F.array()), "new_repos")).alias(
-                "repo_links"
-            ),
-            F.array_distinct(F.concat(F.coalesce("project_slugs", F.array()), "new_slugs")).alias(
-                "project_slugs"
-            ),
+            F.col("new_repos").alias("repo_links"),
+            F.col("new_slugs").alias("project_slugs"),
         )
     )
-
-    if enriched.rdd.isEmpty():
-        print("No papers matched registry projects.")
-        spark.stop()
-        return
 
     enriched.createOrReplaceTempView("enriched_updates")
     spark.sql(
