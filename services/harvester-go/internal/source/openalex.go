@@ -39,6 +39,8 @@ type OpenAlexConfig struct {
 	Budget      *ratelimit.BudgetTracker
 	Metrics     *metrics.Metrics
 	Logger      *slog.Logger
+	// Now is the clock for the upper bound of the publication-date window (tests inject it).
+	Now func() time.Time
 }
 
 // OpenAlexSource fetches scholarly works from the OpenAlex REST API.
@@ -54,6 +56,9 @@ func NewOpenAlexSource(cfg OpenAlexConfig) *OpenAlexSource {
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.Sort != "updated_date" {
 		cfg.Sort = "publication_date"
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	if cfg.PerPage <= 0 || cfg.PerPage > 200 {
 		cfg.PerPage = 100
@@ -405,6 +410,11 @@ func (s *OpenAlexSource) buildWorksURL(job Job, cursor string) string {
 	var filters []string
 	if strings.TrimSpace(job.Since) != "" {
 		filters = append(filters, "from_"+s.cfg.Sort+":"+strings.TrimSpace(job.Since))
+	}
+	if s.cfg.Sort == "publication_date" {
+		// Upper bound: a work with a future publication_date (preprints, embargoed records) would
+		// otherwise move the date cursor ahead of today and recent works would never be fetched.
+		filters = append(filters, "to_publication_date:"+s.cfg.Now().UTC().Format("2006-01-02"))
 	}
 	if len(job.Topics) > 0 {
 		filters = append(filters, "topics.id:"+strings.Join(job.Topics, "|"))

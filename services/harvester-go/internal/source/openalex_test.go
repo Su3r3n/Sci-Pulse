@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
@@ -321,14 +322,31 @@ func TestOpenAlexPaidPlanSortsByUpdatedDateAndUsesItAsCursor(t *testing.T) {
 
 func TestOpenAlexFreePlanFiltersByPublicationDate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("filter"); got != "from_publication_date:2026-11-01" {
-			t.Errorf("filter = %q, want from_publication_date:2026-11-01", got)
+		want := "from_publication_date:2026-11-01,to_publication_date:2026-12-02"
+		if got := r.URL.Query().Get("filter"); got != want {
+			t.Errorf("filter = %q, want %q", got, want)
 		}
 		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[]}`))
 	}))
 	defer srv.Close()
 
-	src := NewOpenAlexSource(OpenAlexConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	now := func() time.Time { return time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC) }
+	src := NewOpenAlexSource(OpenAlexConfig{BaseURL: srv.URL, Now: now, Metrics: metrics.New(prometheus.NewRegistry())})
 	ch, _ := src.Fetch(context.Background(), Job{Since: "2026-11-01"})
+	collectRecords(t, ch)
+}
+
+func TestOpenAlexWindowIsCappedAtTodayEvenOnTheFirstRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("filter"); got != "to_publication_date:2026-12-02" {
+			t.Errorf("filter = %q, want only the upper bound to_publication_date:2026-12-02", got)
+		}
+		_, _ = w.Write([]byte(`{"meta":{"next_cursor":null},"results":[]}`))
+	}))
+	defer srv.Close()
+
+	now := func() time.Time { return time.Date(2026, 12, 2, 23, 59, 0, 0, time.UTC) }
+	src := NewOpenAlexSource(OpenAlexConfig{BaseURL: srv.URL, Now: now, Metrics: metrics.New(prometheus.NewRegistry())})
+	ch, _ := src.Fetch(context.Background(), Job{})
 	collectRecords(t, ch)
 }
