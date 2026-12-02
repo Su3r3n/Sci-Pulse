@@ -51,3 +51,43 @@ def test_single_source_paper_is_unchanged(spark):
     df = spark.createDataFrame([_row("openalex", "W9", datetime(2026, 1, 1), title="T", cites=1)], SCHEMA)
     out = dedup_batch(df).collect()
     assert len(out) == 1 and list(out[0]["sources"]) == ["openalex"] and out[0]["comments"] is None
+
+
+def test_same_source_twice_in_one_batch_does_not_fail(spark):
+    """Replayed offline fixtures / arXiv v1+v2 / inclusive cursor put one source's record in a batch twice."""
+    df = spark.createDataFrame(
+        [
+            _row("openalex", "W1", datetime(2026, 1, 1), title="old", cites=1),
+            _row("openalex", "W1", datetime(2026, 3, 1), title="new", cites=5),
+        ],
+        SCHEMA,
+    )
+    out = dedup_batch(df).collect()
+    assert len(out) == 1
+    assert list(out[0]["sources"]) == ["openalex"] and dict(out[0]["source_ids"]) == {"openalex": "W1"}
+    assert out[0]["title"] == "new"
+
+
+def test_arxiv_only_record_joins_the_openalex_paper_with_same_arxiv_id(spark):
+    """An arXiv record without a DOI must not become a second silver row for the same paper."""
+    arxiv_only = list(_row("arxiv", "2403.00001", datetime(2026, 2, 1), title="AX", comments="c", jref="J"))
+    arxiv_only[0] = "2403.00001"  # paper_key as bronze_to_silver builds it without a DOI
+    arxiv_only[3] = None  # doi_clean
+    df = spark.createDataFrame(
+        [_row("openalex", "W1", datetime(2026, 1, 1), title="OA", cites=7), tuple(arxiv_only)], SCHEMA
+    )
+    out = dedup_batch(df).collect()
+    assert len(out) == 1, [r["paper_key"] for r in out]
+    r = out[0]
+    assert r["paper_key"] == "10.1016/x" and r["doi"] == "10.1016/x"
+    assert set(r["sources"]) == {"arxiv", "openalex"} and r["comments"] == "c"
+
+
+def test_records_without_arxiv_id_are_not_cross_linked(spark):
+    """Two DOI-less, arXiv-less records must not borrow each other's DOI through a null arXiv id."""
+    a = list(_row("openalex", "W1", datetime(2026, 1, 1), title="A"))
+    b = list(_row("inspire", "I9", datetime(2026, 1, 1), title="B"))
+    for row, doi in ((a, "10.1/a"), (b, None)):
+        row[0], row[3], row[4] = doi or "inspire:I9", doi, None
+    out = dedup_batch(spark.createDataFrame([tuple(a), tuple(b)], SCHEMA)).collect()
+    assert sorted(r["paper_key"] for r in out) == ["10.1/a", "inspire:I9"]

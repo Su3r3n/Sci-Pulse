@@ -19,8 +19,30 @@ def _first_non_null(column: str, order_by: str = "updated_at"):
     )["_v"]
 
 
+def resolve_paper_keys(norm: DataFrame) -> DataFrame:
+    """Records that share an arXiv id are one paper: an arXiv-only record (no DOI) inherits the DOI of an
+    OpenAlex record with the same arXiv id, so both get the same paper_key instead of two silver rows."""
+    doi_via_arxiv = F.when(
+        F.col("arxiv_clean").isNotNull(), F.max("doi_clean").over(Window.partitionBy("arxiv_clean"))
+    )
+    return norm.withColumn("doi_clean", F.coalesce(F.col("doi_clean"), doi_via_arxiv)).withColumn(
+        "paper_key",
+        F.coalesce(
+            F.col("doi_clean"),
+            F.col("arxiv_clean"),
+            F.concat(F.col("source"), F.lit(":"), F.col("source_id")),
+        ),
+    )
+
+
 def dedup_batch(norm: DataFrame) -> DataFrame:
     """`norm` has one row per source record; returns one row per paper_key."""
+    norm = resolve_paper_keys(norm)
+    # The same source can deliver the same paper more than once in a batch (replayed fixtures, arXiv
+    # v1/v2, an inclusive from_publication_date cursor): keep the latest record per (paper, source),
+    # otherwise building the source_ids map fails with DUPLICATED_MAP_KEY.
+    w_src = Window.partitionBy("paper_key", "source").orderBy(F.col("updated_at").desc(), F.col("ingested_at").desc())
+    norm = norm.withColumn("_src_rn", F.row_number().over(w_src)).filter(F.col("_src_rn") == 1).drop("_src_rn")
     has_orcid = F.exists("authors", lambda a: a["orcid"].isNotNull())
     ranked = norm.withColumn(
         "_authors_rank",
