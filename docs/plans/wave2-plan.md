@@ -37,8 +37,8 @@
 - Запуск: `harvester [run] [--once] [--offline] [--sources a,b] [--until RFC3339] [--lock-wait 40m]` и `harvester replay-dlq --reason <код> --since <RFC3339> [--dry-run] [--max N]`. Источники: `openalex,arxiv,inspire,github,gharchive,zenodo`.
 - Коды выхода: 0 — успех; 1 — любая ошибка, включая лок, не полученный за `--lock-wait`.
 - `--until T`: под локом источник пропускается, если `last_success_at ≥ T` в `harvest_cursors`; иначе выполняется один полный проход. В `--offline` флаг игнорируется (R6).
-- Лок: `pg_try_advisory_lock(hashtext('harvester:'||source))` на соединении, взятом из пула через `pool.Acquire`. Держится всю пачку, снимается на том же соединении. Повтор каждые 5 с.
-- Снимок реестра: группа `harvester-registry`, при каждом старте чтение с earliest, коммиты не используются. Пустое значение (tombstone) или `__deleted="true"` удаляет запись.
+- Лок: `pg_try_advisory_lock(hashtext('harvester:'||source))` на **выделенном** соединении (не из рабочего пула, иначе при источниках > размера пула возможна взаимная блокировка). Держится всю пачку, снимается на том же соединении. Повтор каждые 5 с.
+- Снимок реестра: чтение **напрямую, без consumer group** (client id `harvester-registry`), при каждом старте с earliest, смещения не коммитятся. Группа не используется сознательно: два читателя (демон и `--once`) в одной группе разделили бы партиции и получили бы неполный снимок. Пустое значение (tombstone) или `__deleted="true"` удаляет запись. (Исправлено после ревью S3/раунд 1; в ТЗ §5.3 стоит группа `harvester-registry` — это отклонение осознанное.)
 - Сигнатуры (по ним пишет тесты tester):
   - `scheduler.Build(snap registry.Snapshot, sources []string) []source.Job`
   - `state.Locker.TryLock(ctx, source) (unlock func(), ok bool, err error)`
