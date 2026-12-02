@@ -215,7 +215,11 @@ def main() -> None:
           t.doi            = coalesce(s.doi, t.doi),
           t.arxiv_id       = coalesce(s.arxiv_id, t.arxiv_id),
           t.sources        = array_distinct(concat(t.sources, s.sources)),
-          t.source_ids     = map_concat(t.source_ids, s.source_ids),
+          -- ключи, которые уже есть в новой карте, вытесняются новыми (иначе DUPLICATED_MAP_KEY)
+          t.source_ids     = map_concat(
+                               map_filter(coalesce(t.source_ids, cast(map() AS map<string, string>)),
+                                          (k, v) -> NOT array_contains(map_keys(s.source_ids), k)),
+                               s.source_ids),
           t.title          = CASE WHEN s.updated_at >= t.updated_at THEN s.title ELSE t.title END,
           t.abstract       = CASE WHEN s.updated_at >= t.updated_at THEN coalesce(s.abstract, t.abstract) ELSE t.abstract END,
           t.comments       = coalesce(s.comments, t.comments),
