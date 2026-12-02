@@ -112,3 +112,105 @@ def test_closed_hours_are_whole_hours_inside_window():
     assert len(hours) == 24
     assert all(h.minute == 0 and h.second == 0 and h.microsecond == 0 for h in hours)
     assert all(b - a == timedelta(hours=1) for a, b in zip(hours, hours[1:]))
+
+
+# --- --repair: только закрытый час (круг правок 1) ------------------------------------------------
+
+def test_check_repair_allowed_closed_hour_passes():
+    # Час 10:00 закрыт, если новейшее сообщение не раньше 11:15.
+    reconcile.check_repair_allowed(datetime(2026, 12, 1, 10), datetime(2026, 12, 1, 11, 15))
+    reconcile.check_repair_allowed(datetime(2026, 12, 1, 10), datetime(2026, 12, 2))
+
+
+@pytest.mark.parametrize(
+    "max_ts",
+    [None, datetime(2026, 12, 1, 11, 14, 59), datetime(2026, 12, 1, 10, 30), datetime(2026, 12, 1, 9)],
+)
+def test_check_repair_allowed_refuses_open_hour(max_ts):
+    with pytest.raises(reconcile.RepairRefused):
+        reconcile.check_repair_allowed(datetime(2026, 12, 1, 10), max_ts)
+
+
+def test_check_repair_allowed_agrees_with_closed_hours():
+    hour = datetime(2026, 12, 1, 10)
+    for minutes in range(0, 180, 7):
+        max_ts = hour + timedelta(minutes=minutes)
+        closed = hour in reconcile.closed_hours(hour, hour + timedelta(hours=1), max_ts)
+        try:
+            reconcile.check_repair_allowed(hour, max_ts)
+            allowed = True
+        except reconcile.RepairRefused:
+            allowed = False
+        assert allowed == closed, max_ts
+
+
+# --- usage-ошибки CLI: код 1 (контракт сверки) ----------------------------------------------------
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["--repair"],
+        ["--window", "2026-12-01 00:00..2026-12-01 12:00", "--hour", "2026-12-01 10:00"],
+        ["--window", "2026-12-01 00:00..2026-12-01 12:00", "--repair", "--hour", "2026-12-01 10:00"],
+        ["--repair", "--hour", "2026-12-01 10:30"],
+        ["--repair", "--hour", "yesterday"],
+        ["--window", "2026-12-01 00:00"],
+        ["--window", "2026-12-01 12:00..2026-12-01 00:00"],
+        ["--window", "2026-12-01 00:00..2026-12-01 12:00", "--tolerance-pct", "-1"],
+        ["--window", "2026-12-01 00:00..2026-12-01 12:00", "--tolerance-pct", "nan"],
+        ["--window", "2026-12-01 00:00..2026-12-01 12:00", "--tolerance-pct", "abc"],
+        ["--bogus"],
+    ],
+)
+def test_usage_errors_exit_1(argv, monkeypatch):
+    def no_spark(*a, **k):
+        raise AssertionError("usage error must be reported before Spark starts")
+
+    monkeypatch.setattr(reconcile, "get_spark", no_spark)
+    with pytest.raises(SystemExit) as exc:
+        reconcile.main(argv)
+    assert exc.value.code == 1
+
+
+# --- CLI --repair для незакрытого часа: отказ, код 1, ClickHouse не трогается ---------------------
+
+class _NoStopSpark:
+    def __init__(self, real):
+        self._real = real
+
+    def stop(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def test_cli_repair_open_hour_refused_without_changing_clickhouse(spark, monkeypatch, capsys):
+    import common
+
+    common.ensure_tables(spark)
+    topic = "raw.papers.tester_open_hour"
+    # Новейшее сообщение 2099-01-01 10:20: час 10:00 закроется только в 11:15.
+    spark.sql(
+        "INSERT INTO lake.bronze.raw_events VALUES "
+        f"('{topic}', 0, 1, TIMESTAMP '2099-01-01 10:20:00', CAST('k' AS BINARY), CAST('v' AS BINARY), "
+        "DATE '2099-01-01')"
+    )
+    calls = []
+
+    def record(name):
+        return lambda *a, **k: calls.append(name)
+
+    monkeypatch.setattr(reconcile, "get_spark", lambda *a, **k: _NoStopSpark(spark))
+    # Чтение из ClickHouse до отказа допустимо (какие топики есть в часе) — CH пуст; изменения запрещены.
+    monkeypatch.setattr(reconcile, "ch_query_rows", lambda *a, **k: [])
+    for name in ("ch_http_exec", "ch_insert_json"):
+        monkeypatch.setattr(reconcile, name, record(name))
+    try:
+        rc = reconcile.main(["--repair", "--hour", "2099-01-01 10:00"])
+    finally:
+        spark.sql(f"DELETE FROM lake.bronze.raw_events WHERE topic = '{topic}'")
+    assert rc == 1
+    assert calls == []
+    assert "refused" in capsys.readouterr().err

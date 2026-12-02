@@ -172,21 +172,39 @@ class _NoStopSpark:
 
 @pytest.fixture
 def cli(monkeypatch, spark, thresholds):
+    """CLI `main` с настоящими проверками, базой и записью в Iceberg lake.ops.dq_results.
+
+    Подменены только Spark-сессия (её нельзя останавливать), источник таблиц (фикстуры вместо
+    lake.silver.papers / ClickHouse) и отправка в ClickHouse. История прогонов в lake.ops.dq_results
+    очищается перед каждым тестом: база «последнего успешного прогона» берётся только из прогонов теста.
+    """
+    import common
+
+    common.ensure_tables(spark)
+    spark.sql("DELETE FROM lake.ops.dq_results WHERE suite IN ('silver_papers', 'gold_post')")
     written = []
     state = {"tables": {}}
 
+    def capture(_table, rows):
+        written.extend(rows)
+
     monkeypatch.setattr(dq_run, "get_spark", lambda *a, **k: _NoStopSpark(spark))
-    monkeypatch.setattr(dq_run, "ensure_tables", lambda *a, **k: None)
-    monkeypatch.setattr(dq_run, "previous_rows", lambda *a, **k: None)
-    monkeypatch.setattr(dq_run, "write_results", lambda _s, rows: written.extend(rows))
+    monkeypatch.setattr(dq_run, "ch_insert_json", capture)
     monkeypatch.setattr(dq_run, "load_table", lambda _s, name: state["tables"][name])
 
     def run(tables, *args):
         state["tables"] = tables
+        written.clear()
         return dq_run.main(list(args))
 
     run.written = written
     return run
+
+
+def row_count_result(written):
+    got = [r for r in written if r["expectation"] == dq_run.ROW_COUNT_EXPECTATION]
+    assert len(got) == 1, written
+    return got[0]
 
 
 def test_cli_clean_exit_0(cli, clean_df):
@@ -254,3 +272,49 @@ def test_write_results_to_iceberg(spark, monkeypatch):
     assert len(got) == 1 and got[0]["success"] is False and got[0]["severity"] == "error"
     assert sent and sent[0][0] == "ops_dq_results"
     assert sent[0][1][0]["success"] in (0, False)
+
+
+# --- база row_count: только успешный прогон (ТЗ §8.3, круг правок 1) ---------------------------
+
+def many_clean_rows(n):
+    return [
+        paper(f"10.5555/many-{i:04d}", f"10.5555/many-{i:04d}", f"Many {i}", datetime(2015, 1, 1), i)
+        for i in range(n)
+    ]
+
+
+def test_cli_failed_run_is_not_a_baseline(cli, spark, clean_df):
+    grown = spark.createDataFrame(many_clean_rows(20), schema=SILVER_DDL)  # 4 -> 20: +400% > порога
+
+    assert cli({"silver_papers": clean_df}, "--suites", "silver_papers", "--run-id", "b1",
+               "--dag-run-id", "d") == 0
+    assert row_count_result(cli.written)["success"]
+
+    assert cli({"silver_papers": grown}, "--suites", "silver_papers", "--run-id", "b2",
+               "--dag-run-id", "d") == 1
+    r2 = row_count_result(cli.written)
+    assert not r2["success"] and "prev=4" in r2["observed"], r2
+
+    # Ретрай с теми же данными: база — по-прежнему успешный b1 (4 строки), а не упавший b2 (20).
+    assert cli({"silver_papers": grown}, "--suites", "silver_papers", "--run-id", "b3",
+               "--dag-run-id", "d") == 1
+    r3 = row_count_result(cli.written)
+    assert not r3["success"] and "prev=4" in r3["observed"], r3
+
+
+def test_cli_successful_run_becomes_baseline(cli, spark, clean_df):
+    five = spark.createDataFrame(many_clean_rows(5), schema=SILVER_DDL)  # 4 -> 5: +25% <= порога
+    assert cli({"silver_papers": clean_df}, "--suites", "silver_papers", "--run-id", "s1",
+               "--dag-run-id", "d") == 0
+    assert cli({"silver_papers": five}, "--suites", "silver_papers", "--run-id", "s2",
+               "--dag-run-id", "d") == 0
+    assert cli({"silver_papers": five}, "--suites", "silver_papers", "--run-id", "s3",
+               "--dag-run-id", "d") == 0
+    assert "prev=5" in row_count_result(cli.written)["observed"]
+
+
+def test_cli_first_run_has_no_baseline(cli, clean_df):
+    assert cli({"silver_papers": clean_df}, "--suites", "silver_papers", "--run-id", "f1",
+               "--dag-run-id", "d") == 0
+    r = row_count_result(cli.written)
+    assert r["success"] and "prev=none" in r["observed"], r

@@ -1,0 +1,81 @@
+# Runbook SciPulse
+
+Три сценария из ТЗ §8.6 (DoD Sprint 3) и перенос старого живого кэша после Волны 1.
+Ниже `S` = `docker compose --profile core --profile spark run --rm spark /opt/spark/bin/spark-submit --master "local[*]"`.
+Все времена — UTC.
+
+## 1. Провал DQ
+
+Признак: панель «DQ» на дашборде Pipeline Health красная, задача `dq_silver` упала с кодом 1 (код 2 — инфраструктура:
+Spark, Iceberg, ClickHouse; смотреть лог задачи).
+
+1. Найти нарушения:
+   `SELECT * FROM ops_dq_results WHERE success = 0 AND ts > now() - INTERVAL 1 DAY ORDER BY ts DESC`.
+   В `observed` есть счётчик и область проверки (`scope=all` или `since=… lookback_h=…`).
+2. Исправить маппинг или правило, затем перезапустить гейт и ветку gold:
+   `airflow tasks clear scipulse_etl -t dq_silver -s <дата> --downstream`.
+3. **Нарушение только `row_count_change`, а рост легитимный** (подключили источник, бэкфилл). Упавший прогон базой не
+   становится, поэтому сам гейт не позеленеет. Владелец подтверждает новую базу одним прогоном (ADR-005, дополнение 1):
+   `dq_run.py --suites silver_papers --run-id manual-<дата> --dag-run-id manual --accept-row-count --approved-by <кто>`.
+   Проверить в `ops_dq_results` строку `row_count_change` с `approved_by=<кто> accepted=1`, затем шаг 2.
+   Порог не менять ради одного случая: он в `platform/dq/thresholds.yaml`.
+4. `--run-id` должен быть уникален на каждую попытку (например, `dag_run_id` + `try_number`), иначе успешный ретрай
+   исключается из базы вместе с упавшей попыткой.
+
+## 2. Replay из DLQ
+
+1. Найти причину: `SELECT reason, count() FROM ops_dlq_events WHERE ts > now() - INTERVAL 1 DAY GROUP BY reason`.
+2. Добавить именованное правило в `internal/replay/` harvester с тестом.
+3. Проверить вхолостую: `harvester replay-dlq --reason <код> --since <RFC3339> --dry-run`, просмотреть вывод.
+4. Повторить без `--dry-run`. Следующий запуск DAG `scipulse_etl` доведёт записи до silver.
+
+## 3. Расхождение сверки
+
+Признак: alert по `ops_reconciliation` (читать с `FINAL`), `status = 'loss'` (в ClickHouse меньше, чем в bronze) или
+`'duplicate'` (больше).
+
+1. Найти причину: `system.kafka_consumers` (исключения, отставание) и lag группы `ch_live_papers` в Prometheus.
+   Устранить её (consumer group не сбрасывать: это даст двойной счёт).
+2. Пересчитать час из bronze: `S /opt/spark/jobs/reconcile.py --repair --hour 'YYYY-MM-DD HH:00'`.
+   - Чинится только закрытый час (он кончается не меньше чем за 15 минут до новейшего сообщения в bronze). Иначе отказ
+     с кодом 1, ничего не меняется: повторить позже.
+   - Два `--repair` одновременно не запускать: stage-таблица общая.
+   - Если команда упала после удаления часа, повторить `--repair` для того же часа: stage сохраняется.
+3. Повторная сверка окна: `S /opt/spark/jobs/reconcile.py --window 'S..E'`, статус часа должен стать `ok`.
+
+## Перенос старого живого кэша
+
+После Волны 1 онлайн-сбор писал ответы API в `data/cache/<src>/<sha256>.json.gz`, рядом с фикстурами
+(`01_valid_*`, `02_invalid_*`, `03_corrupt.*`). С Волны 2 живой кэш пишется в `data/cache/live/<src>/`, а `--offline`
+читает только файлы прямо в `data/cache/<src>/`. Старые файлы там остались и офлайн-прогон их читает: счётчики демо
+(3 OpenAlex + 2 arXiv + 11 в `dlq.papers`) расходятся, растёт память.
+
+Остановить harvester (`docker compose stop harvester`), затем из корня репозитория перенести старый кэш (или удалить его,
+если он не нужен). Фикстуры — файлы `0*_*` — остаются на месте.
+
+bash:
+
+```bash
+for d in data/cache/*/; do
+  src=$(basename "$d"); [ "$src" = live ] && continue
+  mkdir -p "data/cache/live/$src"
+  find "$d" -maxdepth 1 -type f ! -name '0*_*' -exec mv -n {} "data/cache/live/$src/" \;
+done
+# удалить вместо переноса:
+# find data/cache -mindepth 2 -maxdepth 2 -type f ! -name '0*_*' -print -delete
+```
+
+PowerShell:
+
+```powershell
+Get-ChildItem data\cache -Directory | Where-Object Name -ne 'live' | ForEach-Object {
+  $dst = Join-Path 'data\cache\live' $_.Name
+  New-Item -ItemType Directory -Force $dst | Out-Null
+  Get-ChildItem $_.FullName -File | Where-Object Name -notlike '0*_*' | Move-Item -Destination $dst
+}
+# удалить вместо переноса:
+# Get-ChildItem data\cache -Directory | Where-Object Name -ne 'live' |
+#   ForEach-Object { Get-ChildItem $_.FullName -File | Where-Object Name -notlike '0*_*' | Remove-Item }
+```
+
+Проверка: в `data/cache/<src>/` остались только `0*_*`; `harvester --once --offline` снова даёт 3 + 2 + 11.
