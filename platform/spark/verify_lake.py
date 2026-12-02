@@ -22,7 +22,7 @@ def main() -> None:
     spark.sparkContext.setLogLevel("ERROR")
     show(spark, "bronze.raw_events by topic", "SELECT topic, count(*) AS n FROM lake.bronze.raw_events GROUP BY topic ORDER BY topic")
     show(spark, "silver.papers count", "SELECT count(*) AS n, count(DISTINCT paper_key) AS distinct_keys FROM lake.silver.papers")
-    show(spark, "silver.papers sample", "SELECT paper_key, doi, arxiv_id, sources, left(title, 60) AS title, published_at FROM lake.silver.papers ORDER BY paper_key")
+    show(spark, "silver.papers sample", "SELECT paper_key, sources, project_slugs, repo_links, left(comments, 70) AS comments, journal_ref FROM lake.silver.papers ORDER BY paper_key")
     show(spark, "ops.job_watermarks", "SELECT job, source_table, snapshot_id FROM lake.ops.job_watermarks")
     spark.stop()
 
