@@ -13,3 +13,9 @@ CHECK: docker compose --profile core --profile full config -q
 TESTS FIRST: no
 REVIEW: optional
 DEPENDS ON: P2b
+
+## Отчёт junior, попытка 1
+STATUS: done
+RESULT: Dockerfile (spark -> hb -> airflow:3.0.6-python3.11, openjdk-17, py4j-0.10.9.7), dockerignore, сервисы airflow-init/-scheduler/-api-server/-dag-processor (профили full, ml, без docker.sock, SimpleAuthManager, пул spark 1), YAML-якорь spark-env, image у spark, up-full и demo-slice. `docker compose --profile core --profile full config -q` rc=0; сборку не делал (нет сети/демона).
+FILES: platform/airflow/Dockerfile, Dockerfile.dockerignore, docker-compose.yml, .env.example, Makefile
+ISSUES: demo-slice запускает `run --rm spark bash /opt/etl/steps.sh <step>` без --entrypoint bash (entrypoint spark пропускает команду; так проходит старый тест "--profile core --profile spark run --rm spark"). Имя py4j zip проверить на стенде. Тома airflow_state/airflow_logs добавлены. Проверить на стенде: права записи файла паролей, healthcheck.

@@ -142,3 +142,33 @@ FROM (
 )
 GROUP BY ts
 ORDER BY ts DESC;
+
+-- =============================================================================
+-- 4. Ops Views (алерты и дашборд pipeline-health)
+-- =============================================================================
+
+-- Строки последнего run_id (по started_at) для каждого dag_id.
+CREATE OR REPLACE VIEW v_etl_last_run AS
+SELECT *
+FROM ops_pipeline_runs
+WHERE (dag_id, run_id) IN (
+  SELECT dag_id, argMax(run_id, started_at)
+  FROM ops_pipeline_runs
+  GROUP BY dag_id
+);
+
+-- Строки последнего run_id (по ts) для каждого suite.
+CREATE OR REPLACE VIEW v_dq_last_run AS
+SELECT *
+FROM ops_dq_results
+WHERE (suite, run_id) IN (
+  SELECT suite, argMax(run_id, ts)
+  FROM ops_dq_results
+  GROUP BY suite
+);
+
+-- Сверка за последние сутки; FINAL оставляет последнюю проверку для пары (topic, hour).
+CREATE OR REPLACE VIEW v_recon_24h AS
+SELECT *
+FROM ops_reconciliation FINAL
+WHERE checked_at > now() - INTERVAL 1 DAY;

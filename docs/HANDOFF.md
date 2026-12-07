@@ -35,6 +35,11 @@
 | S3-M2 | в `--repair` bronze читается трижды без закреплённого снапшота (узкое окно задвоения) | `reconcile.py`, coder-2 |
 | S3-M3 | `--accept-row-count` принимает и падение числа строк; ограничить ростом | `dq_run.py`, coder-2 |
 | S3-M6/M7 | `check_repair_allowed` вызывается только тестами; основной пул pgx без ограничения | coder-2 / coder-1 |
+| C2-I1 | `replay-dlq`: если брокер недоступен, цикл `PollFetches` крутится вечно (franz-go ретраит, таймаут 5 с глотается). Нужен общий idle-дедлайн (≈60 с без прогресса) с ошибкой «no progress» | `internal/replay/replay.go`, coder-1 |
+| C2-I2 | Идемпотентность повтора `replay-dlq` действует только при том же `--since` (группа включает `--since`); at-least-once при сбое между публикацией и коммитом. Записать в runbook; `--reason` не валидируется в CLI | `docs/runbook.md` (tester), `cmd/harvester/main.go` |
+| P2-I1 | `check_sources:<src>` с `skipped` дублируются при повторе задачи; `GITHUB_TOKEN`, `MINIO_ROOT_PASSWORD`, `HARVESTER_DB_DSN` отдаются и api-server, и dag-processor (нужны только scheduler); Fernet-ключ и JWT-secret по умолчанию публичные (сменить вне dev) | `platform/airflow`, `docker-compose.yml`, coder-2 |
+| Тесты Spark в песочнице | нужны `ICEBERG_JAR`, `PYSPARK_PYTHON` и `PYSPARK_DRIVER_PYTHON` на python из venv, иначе `PYTHON_VERSION_MISMATCH` | среда |
+| Отложено в минимуме | алерты SourceStale, NoNewPapers, CdcDisconnected, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
 | Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
 
 **Не проверено живьём (нужен стенд владельца):** `CatchUp` на настоящей компактной теме, блокировки на реальном Postgres с шестью источниками,

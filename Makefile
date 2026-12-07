@@ -13,8 +13,10 @@ REGISTRY_API_KEY ?= scipulse-registry-dev-key-change-me
 up:
 	$(COMPOSE) --profile core up -d --wait
 
+# P2c: образ airflow копирует /opt/spark из scipulse/spark, поэтому spark собирается первым.
 up-full:
-	$(COMPOSE) --profile core --profile full up -d --wait
+	$(COMPOSE) --profile spark build spark
+	$(COMPOSE) --profile core --profile full up -d --build --wait
 
 down:
 	$(COMPOSE) --profile core --profile full down
@@ -33,14 +35,18 @@ seed:
 	SEED_URL='$(SEED_URL)' REGISTRY_API_KEY='$(REGISTRY_API_KEY)' $(PYTHON) reference/seed_registry.py
 
 # M6: spark-задания требуют профиль core (зависимости pg-init, minio-init, ch-init).
-DEMO_RUN := $(COMPOSE) --profile core --profile spark run --rm spark /opt/spark/bin/spark-submit --master "local[*]"
+# Шаги те же, что у Airflow: /opt/etl/steps.sh (entrypoint образа spark пропускает произвольную команду).
+DEMO_RUN := $(COMPOSE) --profile core --profile spark run --rm spark bash /opt/etl/steps.sh
 
 demo-slice:
-	$(DEMO_RUN) /opt/spark/jobs/bronze_ingest.py --trigger availableNow
-	$(DEMO_RUN) /opt/spark/jobs/bronze_to_silver.py
-	$(DEMO_RUN) /opt/spark/jobs/enrich_projects.py
-	$(DEMO_RUN) /opt/spark/jobs/silver_to_gold_trends.py
-	$(DEMO_RUN) /opt/spark/jobs/silver_to_gold_impact.py
+	$(DEMO_RUN) bronze_ingest --trigger availableNow
+	$(DEMO_RUN) bronze_to_silver
+	$(DEMO_RUN) enrich_projects
+	$(DEMO_RUN) link_entities
+	$(DEMO_RUN) dq_silver --run-id demo-silver-$$(date +%Y%m%d%H%M%S) --dag-run-id demo
+	$(DEMO_RUN) gold_trends
+	$(DEMO_RUN) gold_impact
+	$(DEMO_RUN) dq_gold --run-id demo-gold-$$(date +%Y%m%d%H%M%S) --dag-run-id demo
 
 # m13: Go-модули тестируются по одному (корневой go.work не содержит tests/),
 # Python-юниты платформы запускаются из platform/spark.

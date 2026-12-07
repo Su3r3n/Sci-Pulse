@@ -13,3 +13,9 @@ CHECK: python -m compileall -q platform/airflow/dags && python -m pytest tests -
 TESTS FIRST: yes
 REVIEW: required
 DEPENDS ON: P2a
+
+## Отчёт junior, попытка 1
+STATUS: done
+RESULT: DAG scipulse_etl (11 задач, граф владельца), iceberg_maintenance, backfill_openalex, dlq_replay и scipulse_lib (callbacks, check_sources) готовы. CHECK: compileall 0; test_scipulse_lib и test_dags (venv-airflow 3.0.6) 44 passed.
+FILES: platform/airflow/dags/{scipulse_etl,iceberg_maintenance,backfill_openalex,dlq_replay}.py, dags/.airflowignore, dags/scipulse_lib/{__init__,callbacks,check_sources}.py
+ISSUES: __init__.py добавлен (вне списка FILES). check_sources принимает kafka_ok/sr_ok как bool (в DAG их считает TCP-проверка). dlq_replay упадёт, пока нет harvester replay-dlq (C2). Коммит не делал по правилам владельца.

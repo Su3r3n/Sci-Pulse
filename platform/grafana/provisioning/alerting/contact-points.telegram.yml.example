@@ -1,0 +1,19 @@
+# Пример: контакт-пойнты не провижинятся. Чтобы включить, скопируйте файл как contact-points.yml
+# (рядом с rules.yml), подставьте токен бота и chat id через переменные окружения Grafana и
+# добавьте политику оповещений. Секреты в файл не записывайте.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: scipulse-telegram
+    receivers:
+      - uid: scipulse-telegram
+        type: telegram
+        settings:
+          chatid: ${TELEGRAM_CHAT_ID}
+        secureSettings:
+          bottoken: ${TELEGRAM_BOT_TOKEN}
+
+policies:
+  - orgId: 1
+    receiver: scipulse-telegram

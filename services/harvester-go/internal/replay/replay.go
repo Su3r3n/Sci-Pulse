@@ -3,6 +3,10 @@
 // A valid repaired paper goes back to the envelope's original_topic with its original_key. An envelope
 // that is still invalid goes back to dlq.papers with attempt+1 and rule_applied filled in. Group offsets
 // are committed only after the produce is acked, and a dry run neither publishes nor commits.
+//
+// Delivery is at-least-once. If the process stops after a produce is acked but before the offset commit,
+// the next run reads that envelope again and publishes or requeues it a second time. Consumers of
+// original_topic and dlq.papers must tolerate such duplicates.
 package replay
 
 import (
@@ -18,6 +22,16 @@ import (
 	"github.com/scipulse/scipulse/services/harvester-go/internal/pipeline"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
 )
+
+// pollTimeout bounds one PollFetches call so the loop re-checks its stop conditions regularly.
+const pollTimeout = 5 * time.Second
+
+// GroupID returns the consumer group for replaying reason from since. Offsets are positional, so a run
+// with another since needs its own group to read dlq.papers from the start; the same reason and since
+// reuse the group.
+func GroupID(reason string, since time.Time) string {
+	return "harvester-replay-dlq-" + reason + "-" + since.UTC().Format("20060102150405")
+}
 
 // Rule repairs a paper that failed validation. It returns the name of the rule it applied ("" when it
 // changed nothing) and an error when the paper cannot be repaired at all.
@@ -47,8 +61,8 @@ type Codec interface {
 // Config selects the envelopes to replay and how to run.
 type Config struct {
 	Brokers []string
-	// Group holds the committed position in dlq.papers. Offsets are positional, so one group should
-	// serve one reason; the cmd layer derives the group from --reason.
+	// Group holds the committed position in dlq.papers. Use GroupID(Reason, Since) so that each
+	// reason and since pair has its own position.
 	Group  string
 	Reason string
 	// Since replays only envelopes with failed_at at or after this time.
@@ -124,12 +138,18 @@ func Run(ctx context.Context, cfg Config, codec Codec) (Stats, error) {
 		if cfg.Max > 0 && st.Matched >= cfg.Max {
 			break
 		}
-		fs := cl.PollFetches(ctx)
+		pctx, cancel := context.WithTimeout(ctx, pollTimeout)
+		fs := cl.PollFetches(pctx)
+		cancel()
 		if err := ctx.Err(); err != nil {
 			return st, err
 		}
-		if errs := fs.Errors(); len(errs) > 0 {
-			return st, fmt.Errorf("fetch %s: %w", pipeline.DLQTopicPapers, errs[0].Err)
+		for _, fe := range fs.Errors() {
+			// The poll timeout injects DeadlineExceeded; it is not a fetch failure.
+			if errors.Is(fe.Err, context.DeadlineExceeded) {
+				continue
+			}
+			return st, fmt.Errorf("fetch %s: %w", pipeline.DLQTopicPapers, fe.Err)
 		}
 		for _, rec := range fs.Records() {
 			end, known := ends[rec.Partition]

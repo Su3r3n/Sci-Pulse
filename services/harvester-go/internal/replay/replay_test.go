@@ -24,9 +24,13 @@ package replay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -385,5 +389,228 @@ func TestOffsetNotCommittedWithoutAck(t *testing.T) {
 	}
 	if off := committedOffset(t, brokers, "replay-noack", pipeline.DLQTopicPapers); off >= 1 {
 		t.Fatalf("offset %d committed without ack", off)
+	}
+}
+
+// ---- Round 2 (sprint/C2.md, owner's decision on --since) ----
+//
+// Assumed API added in round 2:
+//
+//	func GroupID(reason string, since time.Time) string
+//
+// The cmd layer passes GroupID(--reason, --since) as Config.Group, so a run with another --since gets its
+// own consumer group and reads dlq.papers from the start; the same --since reuses the group.
+
+func keysOf(recs []*kgo.Record) []string {
+	out := make([]string, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, string(r.Key))
+	}
+	return out
+}
+
+func countKey(recs []*kgo.Record, key string) int {
+	n := 0
+	for _, r := range recs {
+		if string(r.Key) == key {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGroupIDDependsOnReasonAndSince(t *testing.T) {
+	later := since.Add(24 * time.Hour)
+	g1 := GroupID(pipeline.ReasonBadDOI, since)
+	if g1 == "" {
+		t.Fatal("GroupID returned an empty group")
+	}
+	if g1 != GroupID(pipeline.ReasonBadDOI, since) {
+		t.Fatal("GroupID is not deterministic for the same reason and since")
+	}
+	if !strings.Contains(g1, pipeline.ReasonBadDOI) {
+		t.Fatalf("GroupID %q does not contain the reason %q", g1, pipeline.ReasonBadDOI)
+	}
+	if g1 == GroupID(pipeline.ReasonBadDOI, later) {
+		t.Fatalf("GroupID %q is the same for different --since", g1)
+	}
+	if g1 == GroupID(pipeline.ReasonMissingTitle, since) {
+		t.Fatalf("GroupID %q is the same for different --reason", g1)
+	}
+}
+
+func TestEarlierSinceRereadsRecordsSkippedByLaterRun(t *testing.T) {
+	brokers := newCluster(t)
+	later := since.Add(24 * time.Hour)
+	produceDLQ(t, brokers,
+		envelope("Wold", pipeline.ReasonBadDOI, since.Add(time.Hour), 0, true), // before later, after since
+		envelope("Wnew", pipeline.ReasonBadDOI, later.Add(time.Hour), 0, true))
+
+	cfg := baseConfig(brokers, GroupID(pipeline.ReasonBadDOI, later))
+	cfg.Since = later
+	if err := runReplay(t, cfg); err != nil {
+		t.Fatalf("Run with later since: %v", err)
+	}
+	if recs := readAll(t, brokers, rawTopic); countKey(recs, "openalex:Wold") != 0 {
+		t.Fatalf("run with later since replayed Wold: %v", keysOf(recs))
+	}
+
+	cfg = baseConfig(brokers, GroupID(pipeline.ReasonBadDOI, since))
+	if err := runReplay(t, cfg); err != nil {
+		t.Fatalf("Run with earlier since: %v", err)
+	}
+	recs := readAll(t, brokers, rawTopic)
+	if countKey(recs, "openalex:Wold") != 1 {
+		t.Fatalf("run with earlier since did not replay the skipped Wold: %v", keysOf(recs))
+	}
+
+	// The same --since again reuses its group and publishes nothing.
+	raw1, dlq1 := endOffset(t, brokers, rawTopic), endOffset(t, brokers, pipeline.DLQTopicPapers)
+	if err := runReplay(t, cfg); err != nil {
+		t.Fatalf("Run with the same since again: %v", err)
+	}
+	if raw2, dlq2 := endOffset(t, brokers, rawTopic), endOffset(t, brokers, pipeline.DLQTopicPapers); raw2 != raw1 || dlq2 != dlq1 {
+		t.Fatalf("same --since published again: raw %d->%d, dlq %d->%d", raw1, raw2, dlq1, dlq2)
+	}
+}
+
+func TestCommitFailureAfterPublishGivesDuplicateNotLoss(t *testing.T) {
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, pipeline.DLQTopicPapers, rawTopic))
+	if err != nil {
+		t.Fatalf("kfake cluster: %v", err)
+	}
+	t.Cleanup(c.Close)
+	brokers := c.ListenAddrs()
+	produceDLQ(t, brokers, envelope("W1", pipeline.ReasonBadDOI, since.Add(time.Hour), 0, true))
+
+	// The broker fails every offset commit while failCommit is set: the process "dies" after the
+	// publish was acked and before its offset was committed.
+	var failCommit atomic.Bool
+	failCommit.Store(true)
+	c.ControlKey(int16(kmsg.OffsetCommit), func(r kmsg.Request) (kmsg.Response, error, bool) {
+		c.KeepControl()
+		if !failCommit.Load() {
+			return nil, nil, false
+		}
+		req := r.(*kmsg.OffsetCommitRequest)
+		resp := req.ResponseKind().(*kmsg.OffsetCommitResponse)
+		resp.Version = req.Version
+		for _, rt := range req.Topics {
+			st := kmsg.NewOffsetCommitResponseTopic()
+			st.Topic, st.TopicID = rt.Topic, rt.TopicID
+			for _, rp := range rt.Partitions {
+				sp := kmsg.NewOffsetCommitResponseTopicPartition()
+				sp.Partition = rp.Partition
+				sp.ErrorCode = kerr.GroupAuthorizationFailed.Code
+				st.Partitions = append(st.Partitions, sp)
+			}
+			resp.Topics = append(resp.Topics, st)
+		}
+		return resp, nil, true
+	})
+
+	cfg := baseConfig(brokers, "replay-crash")
+	if err := runReplay(t, cfg); err == nil {
+		t.Fatal("Run succeeded although the offset commit failed")
+	}
+	if n := endOffset(t, brokers, rawTopic); n != 1 {
+		t.Fatalf("%s has %d records after the failed run, want 1 (published before the commit)", rawTopic, n)
+	}
+	if off := committedOffset(t, brokers, "replay-crash", pipeline.DLQTopicPapers); off >= 1 {
+		t.Fatalf("offset %d committed although the commit failed", off)
+	}
+
+	failCommit.Store(false)
+	if err := runReplay(t, cfg); err != nil {
+		t.Fatalf("Run after recovery: %v", err)
+	}
+	recs := readAll(t, brokers, rawTopic)
+	if countKey(recs, "openalex:W1") != 2 {
+		t.Fatalf("want W1 twice (at-least-once duplicate), got %v", keysOf(recs))
+	}
+	if off := committedOffset(t, brokers, "replay-crash", pipeline.DLQTopicPapers); off != 1 {
+		t.Fatalf("committed offset = %d after recovery, want 1", off)
+	}
+}
+
+func TestMaxLimitsMatchedAndNextRunContinues(t *testing.T) {
+	brokers := newCluster(t)
+	produceDLQ(t, brokers,
+		envelope("W1", pipeline.ReasonBadDOI, since.Add(time.Hour), 0, true),
+		envelope("W2", pipeline.ReasonBadDOI, since.Add(2*time.Hour), 0, true),
+		envelope("W3", pipeline.ReasonBadDOI, since.Add(3*time.Hour), 0, true))
+
+	cfg := baseConfig(brokers, "replay-max")
+	cfg.Max = 2
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := Run(ctx, cfg, jsonCodec{})
+	if err != nil {
+		t.Fatalf("Run with Max=2: %v", err)
+	}
+	if st.Matched != 2 || st.Published != 2 {
+		t.Fatalf("stats = %+v, want Matched=2 Published=2", st)
+	}
+	if n := endOffset(t, brokers, rawTopic); n != 2 {
+		t.Fatalf("%s has %d records, want 2", rawTopic, n)
+	}
+	if off := committedOffset(t, brokers, "replay-max", pipeline.DLQTopicPapers); off != 2 {
+		t.Fatalf("committed offset = %d, want 2", off)
+	}
+
+	cfg.Max = 0
+	if err := runReplay(t, cfg); err != nil {
+		t.Fatalf("Run without Max: %v", err)
+	}
+	recs := readAll(t, brokers, rawTopic)
+	if len(recs) != 3 || countKey(recs, "openalex:W3") != 1 {
+		t.Fatalf("after the second run raw = %v, want W1 W2 W3 once each", keysOf(recs))
+	}
+}
+
+func TestMaxNegativeIsRejected(t *testing.T) {
+	brokers := newCluster(t)
+	cfg := baseConfig(brokers, "replay-max-neg")
+	cfg.Max = -1
+	if err := runReplay(t, cfg); err == nil {
+		t.Fatal("Run accepted Max=-1")
+	}
+}
+
+func TestRepeatedRequeueGrowsAttempt(t *testing.T) {
+	// A rule that can never repair keeps the reason, so the requeued envelope matches the next run.
+	const reason = "test_never_fixable"
+	Rules[reason] = func(*pipeline.Paper) (string, error) { return "test_rule", errors.New("cannot repair") }
+	t.Cleanup(func() { delete(Rules, reason) })
+
+	brokers := newCluster(t)
+	env := envelope("W9", reason, since.Add(time.Hour), 0, true)
+	produceDLQ(t, brokers, env)
+
+	cfg := baseConfig(brokers, "replay-attempt")
+	cfg.Reason = reason
+	for run := 1; run <= 2; run++ {
+		if err := runReplay(t, cfg); err != nil {
+			t.Fatalf("Run %d: %v", run, err)
+		}
+	}
+	if n := endOffset(t, brokers, rawTopic); n != 0 {
+		t.Fatalf("%s has %d records, want 0", rawTopic, n)
+	}
+	recs := readAll(t, brokers, pipeline.DLQTopicPapers)
+	if len(recs) != 3 {
+		t.Fatalf("dlq.papers has %d records, want 3 (original + 2 requeues)", len(recs))
+	}
+	for i, want := range []int{0, 1, 2} {
+		e, err := jsonCodec{}.DecodeEnvelope(context.Background(), recs[i].Value)
+		if err != nil {
+			t.Fatalf("decode %d: %v", i, err)
+		}
+		if e.Attempt != want {
+			t.Fatalf("record %d attempt = %d, want %d", i, e.Attempt, want)
+		}
+		if i > 0 && (e.Reason != reason || e.RuleApplied == nil || *e.RuleApplied != "test_rule") {
+			t.Fatalf("record %d reason/rule_applied = %q/%v, want %q/test_rule", i, e.Reason, e.RuleApplied, reason)
+		}
 	}
 }

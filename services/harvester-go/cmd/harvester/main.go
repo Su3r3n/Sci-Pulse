@@ -354,7 +354,7 @@ func runReplayDLQ(args []string) error {
 
 	st, err := replay.Run(ctx, replay.Config{
 		Brokers: splitCSV(env.KafkaBrokers),
-		Group:   "harvester-replay-dlq-" + strings.TrimSpace(*reason),
+		Group:   replay.GroupID(strings.TrimSpace(*reason), sinceT.UTC()),
 		Reason:  strings.TrimSpace(*reason),
 		Since:   sinceT.UTC(),
 		DryRun:  *dryRun,

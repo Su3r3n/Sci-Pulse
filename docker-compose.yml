@@ -11,6 +11,69 @@ volumes:
   ch_data:
   prom_data:
   grafana_data:
+  airflow_state:
+  airflow_logs:
+
+# Переменные Spark-задач и ClickHouse: общие для spark и сервисов Airflow.
+x-spark-env: &spark-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  ICEBERG_DB: ${ICEBERG_DB:-iceberg_catalog}
+  ICEBERG_DB_USER: ${ICEBERG_DB_USER:-iceberg}
+  ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:-iceberg_dev_pass}
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_pass}
+  KAFKA_BOOTSTRAP: kafka:9092
+  CLICKHOUSE_HOST: clickhouse
+  CLICKHOUSE_HTTP_PORT: 8123
+  CLICKHOUSE_DB: ${CLICKHOUSE_DB:-scipulse}
+  CLICKHOUSE_SPARK_USER: spark_writer
+  CLICKHOUSE_SPARK_PASSWORD: ${CLICKHOUSE_SPARK_PASSWORD:-spark_writer_dev_pass}
+
+# Общая часть сервисов Airflow (образ собирается из корня репозитория; spark-образ собирает `make up-full`).
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: platform/airflow/Dockerfile
+    args:
+      AIRFLOW_IMAGE: ${AIRFLOW_IMAGE:-apache/airflow:3.0.6-python3.11}
+      SPARK_IMAGE: scipulse/spark:3.5.3
+  image: scipulse/airflow:3.0.6
+  profiles: ["full", "ml"]
+  networks: [scipulse]
+  environment: &airflow-env
+    <<: *spark-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: 4
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho=}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-scipulse-airflow-jwt-dev-secret-change-me}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:-airflow_dev_pass}@postgres:5432/${AIRFLOW_DB:-airflow}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USER:-admin}:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/state/simple_auth_manager_passwords.json
+    HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
+    KAFKA_BROKERS: kafka:9092
+    SCHEMA_REGISTRY_URL: http://schema-registry:8081
+    HARVESTER_MODE: ${HARVESTER_MODE:---offline}
+    HARVESTER_METRICS_ADDR: ":18082"
+    HARVESTER_CACHE_DIR: /opt/airflow/data/cache
+    OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+    OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
+    OPENALEX_SORT: ${OPENALEX_SORT:-publication_date}
+    GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  volumes:
+    - ./platform/airflow/dags:/opt/airflow/dags:ro
+    - ./platform/etl:/opt/etl:ro
+    - ./platform/spark:/opt/spark/jobs:ro
+    - ./platform/dq:/opt/spark/dq:ro
+    - ./contracts:/opt/spark/contracts:ro
+    - ./reference:/opt/spark/reference:ro
+    - ./data/cache:/opt/airflow/data/cache
+    - airflow_state:/opt/airflow/state
+    - airflow_logs:/opt/airflow/logs
 
 services:
   # ===========================================================================
@@ -341,6 +404,7 @@ services:
     build:
       context: ./platform/spark
       dockerfile: Dockerfile
+    image: scipulse/spark:3.5.3
     profiles: ["spark"]
     mem_limit: 2560m
     networks: [scipulse]
@@ -353,25 +417,105 @@ services:
         condition: service_completed_successfully
       ch-init:
         condition: service_completed_successfully
-    environment:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      ICEBERG_DB: ${ICEBERG_DB:-iceberg_catalog}
-      ICEBERG_DB_USER: ${ICEBERG_DB_USER:-iceberg}
-      ICEBERG_DB_PASSWORD: ${ICEBERG_DB_PASSWORD:-iceberg_dev_pass}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_pass}
-      KAFKA_BOOTSTRAP: kafka:9092
-      CLICKHOUSE_HOST: clickhouse
-      CLICKHOUSE_HTTP_PORT: 8123
-      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-scipulse}
-      CLICKHOUSE_SPARK_USER: spark_writer
-      CLICKHOUSE_SPARK_PASSWORD: ${CLICKHOUSE_SPARK_PASSWORD:-spark_writer_dev_pass}
+    environment: *spark-env
     volumes:
       - ./contracts:/opt/spark/contracts:ro
       - ./reference:/opt/spark/reference:ro
       - ./platform/spark:/opt/spark/jobs:ro
+      - ./platform/etl:/opt/etl:ro
+      - ./platform/dq:/opt/spark/dq:ro
+
+  # ===========================================================================
+  # 5a. Airflow (профили full, ml; без Docker-сокета). Вход в UI: AIRFLOW_ADMIN_USER/PASSWORD.
+  # ===========================================================================
+  # Каталог живого кэша на хосте создаёт и держит пользователь хоста, а Airflow пишет в него от uid 50000.
+  # Шаг от root делает его доступным на запись, не меняя владельца (иначе хост не сможет его чистить).
+  airflow-perms:
+    <<: *airflow-common
+    user: "0:0"
+    mem_limit: 64m
+    restart: "no"
+    entrypoint: ["bash", "-c"]
+    command:
+      - mkdir -p /opt/airflow/data/cache/live && chmod 0777 /opt/airflow/data/cache/live
+
+  airflow-init:
+    <<: *airflow-common
+    mem_limit: 512m
+    depends_on:
+      pg-init:
+        condition: service_completed_successfully
+      airflow-perms:
+        condition: service_completed_successfully
+    environment:
+      <<: *airflow-env
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+    # Пароль берётся из окружения контейнера, в файлы репозитория не попадает.
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        airflow db migrate
+        airflow pools set spark 1 "Spark jobs (one at a time)"
+        python -c 'import json, os; json.dump({os.environ["AIRFLOW_ADMIN_USER"]: os.environ["AIRFLOW_ADMIN_PASSWORD"]}, open("/opt/airflow/state/simple_auth_manager_passwords.json", "w"))'
+
+  airflow-api-server:
+    <<: *airflow-common
+    restart: unless-stopped
+    mem_limit: 768m
+    ports:
+      - "127.0.0.1:8089:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: ["api-server"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/api/v2/monitor/health >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  airflow-scheduler:
+    <<: *airflow-common
+    restart: unless-stopped
+    mem_limit: 3584m
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-api-server:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      ch-init:
+        condition: service_completed_successfully
+    command: ["scheduler"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --local"]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: ["dag-processor"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --local"]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
 
   # ===========================================================================
   # 5. Harvester & Loadgen
@@ -480,7 +624,12 @@ services:
       retries: 10
 
   grafana:
-    image: ${GRAFANA_IMAGE:-grafana/grafana:11.3.0}
+    build:
+      context: ./platform/grafana
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: ${GRAFANA_IMAGE:-grafana/grafana:11.3.0}
+    image: scipulse/grafana:11.3.0
     profiles: ["core"]
     restart: unless-stopped
     mem_limit: 256m
@@ -495,7 +644,10 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-admin}
-      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
       CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:-grafana_ro_dev_pass}
       GF_TELEGRAM_BOT_TOKEN: ${GF_TELEGRAM_BOT_TOKEN:-}
       GF_TELEGRAM_CHAT_ID: ${GF_TELEGRAM_CHAT_ID:-}
