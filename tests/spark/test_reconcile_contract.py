@@ -214,3 +214,132 @@ def test_cli_repair_open_hour_refused_without_changing_clickhouse(spark, monkeyp
     assert rc == 1
     assert calls == []
     assert "refused" in capsys.readouterr().err
+
+
+# --- M6: _repair первым действием вызывает check_repair_allowed(hour, _max_kafka_ts(spark)) --------
+# spec round3 §1 «M6», §4 «M6»: вызов до чтения stage и до запросов к CH, затем check_repair_topics.
+# Открытый час или пустой bronze -> RepairRefused, main возвращает 1, CH не меняется.
+
+M6_HOUR = datetime(2026, 12, 1, 10)
+
+
+class _RecordingSpark:
+    """Подделка Spark для путей отказа: любое чтение таблицы записывается и считается ошибкой порядка."""
+
+    def __init__(self, calls):
+        self._calls = calls
+
+    def table(self, name):
+        self._calls.append(f"spark.table:{name}")
+        raise RuntimeError(f"bronze/stage read before check_repair_allowed: {name}")
+
+    def sql(self, *a, **k):
+        self._calls.append("spark.sql")
+        raise RuntimeError("spark.sql before check_repair_allowed")
+
+    def stop(self):
+        pass
+
+
+def _instrument_m6(monkeypatch, calls, max_ts):
+    """Подменяет _max_kafka_ts (возвращает max_ts) и все обращения к CH; check_repair_allowed — настоящий."""
+    seen = {}
+
+    def fake_max(_spark):
+        calls.append("_max_kafka_ts")
+        return max_ts
+
+    real_allowed = reconcile.check_repair_allowed
+
+    def allowed(hour, ts):
+        calls.append("check_repair_allowed")
+        seen["allowed_args"] = (hour, ts)
+        return real_allowed(hour, ts)
+
+    def by_topic(_spark):
+        calls.append("_max_kafka_ts_by_topic")
+        return {}
+
+    def rec(name, result=None):
+        def f(*a, **k):
+            calls.append(name)
+            return result
+        return f
+
+    monkeypatch.setattr(reconcile, "_max_kafka_ts", fake_max)
+    monkeypatch.setattr(reconcile, "check_repair_allowed", allowed)
+    monkeypatch.setattr(reconcile, "_max_kafka_ts_by_topic", by_topic)
+    monkeypatch.setattr(reconcile, "ch_query_rows", rec("ch_query_rows", []))
+    monkeypatch.setattr(reconcile, "ch_http_exec", rec("ch_http_exec"))
+    monkeypatch.setattr(reconcile, "ch_insert_json", rec("ch_insert_json"))
+    monkeypatch.setattr(reconcile, "ensure_tables", lambda *a, **k: None)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "max_ts",
+    [
+        None,                                   # пустой bronze
+        datetime(2026, 12, 1, 10, 30),          # час 10:00 ещё идёт
+        datetime(2026, 12, 1, 11, 14, 59),      # час закончился, но 15 минут не прошло
+    ],
+    ids=["empty_bronze", "open_hour", "lag_not_passed"],
+)
+def test_m6_repair_refused_before_reading_stage_or_clickhouse(monkeypatch, max_ts):
+    calls = []
+    seen = _instrument_m6(monkeypatch, calls, max_ts)
+    with pytest.raises(reconcile.RepairRefused):
+        reconcile._repair(_RecordingSpark(calls), M6_HOUR)
+    assert calls == ["_max_kafka_ts", "check_repair_allowed"], calls
+    assert seen["allowed_args"] == (M6_HOUR, max_ts)
+
+
+@pytest.mark.parametrize("max_ts", [None, datetime(2026, 12, 1, 10, 30)], ids=["empty_bronze", "open_hour"])
+def test_m6_cli_repair_refused_exit_1_clickhouse_untouched(monkeypatch, capsys, max_ts):
+    calls = []
+    _instrument_m6(monkeypatch, calls, max_ts)
+    monkeypatch.setattr(reconcile, "get_spark", lambda *a, **k: _RecordingSpark(calls))
+    rc = reconcile.main(["--repair", "--hour", "2026-12-01 10:00"])
+    assert rc == 1
+    assert "refused" in capsys.readouterr().err
+    assert calls == ["_max_kafka_ts", "check_repair_allowed"], calls
+    assert not {"ch_http_exec", "ch_insert_json", "ch_query_rows"} & set(calls)
+
+
+def test_m6_repair_closed_hour_checks_allowed_first_then_topics(spark, monkeypatch):
+    """Нормальный путь: закрытый час проходит check_repair_allowed, затем вызывается check_repair_topics.
+
+    check_repair_topics подменён и останавливает ремонт отказом, чтобы не нужен был ClickHouse по JDBC.
+    """
+    import common
+
+    common.ensure_tables(spark)
+    topic = "raw.papers.tester_m6_closed"
+    spark.sql(
+        "INSERT INTO lake.bronze.raw_events VALUES "
+        f"('{topic}', 0, 1, TIMESTAMP '2026-12-01 10:20:00', CAST('k' AS BINARY), CAST('v' AS BINARY), "
+        "DATE '2026-12-01')"
+    )
+    calls = []
+    max_ts = datetime(2026, 12, 1, 12, 0)
+    seen = _instrument_m6(monkeypatch, calls, max_ts)
+    monkeypatch.setattr(reconcile, "_max_kafka_ts_by_topic", lambda _s: calls.append("_max_kafka_ts_by_topic")
+                        or {topic: max_ts})
+
+    def topics(hour, max_by_topic, bronze_topics, ch_topics):
+        calls.append("check_repair_topics")
+        seen["topics_args"] = (hour, sorted(bronze_topics))
+        raise reconcile.RepairRefused("tester stop after check_repair_topics")
+
+    monkeypatch.setattr(reconcile, "check_repair_topics", topics)
+    try:
+        with pytest.raises(reconcile.RepairRefused, match="tester stop"):
+            reconcile._repair(spark, M6_HOUR)
+    finally:
+        spark.sql(f"DELETE FROM lake.bronze.raw_events WHERE topic = '{topic}'")
+    assert calls[:2] == ["_max_kafka_ts", "check_repair_allowed"], calls
+    assert seen["allowed_args"] == (M6_HOUR, max_ts)
+    assert "check_repair_topics" in calls
+    assert calls.index("check_repair_allowed") < calls.index("check_repair_topics")
+    assert topic in seen["topics_args"][1]
+    assert "ch_http_exec" not in calls and "ch_insert_json" not in calls

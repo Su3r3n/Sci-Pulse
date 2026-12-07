@@ -1,0 +1,149 @@
+{
+  "hits": {
+    "hits": [
+      {
+        "id": "2790001",
+        "created": "2024-05-08T09:12:44.512345+00:00",
+        "updated": "2024-05-20T11:02:13.104851+00:00",
+        "links": {
+          "json": "https://inspirehep.net/api/literature/2790001?format=json"
+        },
+        "metadata": {
+          "control_number": 2790001,
+          "titles": [
+            {"title": "Measurement of the top-quark mass with the ATLAS detector using ROOT RDataFrame", "source": "arXiv"}
+          ],
+          "abstracts": [
+            {"value": "A measurement of the top-quark mass is presented using 140 fb^-1 of pp collisions.", "source": "arXiv"}
+          ],
+          "dois": [
+            {"value": "10.1103/PhysRevD.110.012001", "source": "APS"}
+          ],
+          "arxiv_eprints": [
+            {"value": "2405.01001", "categories": ["hep-ex"]}
+          ],
+          "authors": [
+            {
+              "full_name": "Brun, Rene",
+              "ids": [
+                {"schema": "INSPIRE BAI", "value": "R.Brun.1"},
+                {"schema": "ORCID", "value": "0000-0001-2345-6789"}
+              ],
+              "affiliations": [
+                {"value": "CERN", "record": {"$ref": "https://inspirehep.net/api/institutions/902725"}}
+              ]
+            },
+            {
+              "full_name": "Doe, Jane",
+              "ids": [
+                {"schema": "INSPIRE BAI", "value": "J.Doe.7"}
+              ],
+              "affiliations": [
+                {"value": "DESY"},
+                {"value": "Hamburg U."}
+              ]
+            }
+          ],
+          "inspire_categories": [
+            {"term": "Experiment-HEP"},
+            {"term": "Computing"}
+          ],
+          "earliest_date": "2024-05-07",
+          "citation_count": 17,
+          "publication_info": [
+            {"journal_title": "Phys.Rev.D", "journal_volume": "110", "year": 2024, "page_start": "012001", "artid": "012001"}
+          ],
+          "urls": [
+            {"value": "https://cds.cern.ch/record/2890001", "description": "CDS"}
+          ]
+        }
+      },
+      {
+        "id": "2790002",
+        "created": "2024-05-09T07:40:01.000000+00:00",
+        "updated": "2024-05-21T08:15:00.000000+00:00",
+        "links": {
+          "json": "https://inspirehep.net/api/literature/2790002?format=json"
+        },
+        "metadata": {
+          "control_number": 2790002,
+          "titles": [
+            {"title": "Rucio-based data placement for the HL-LHC", "source": "arXiv"}
+          ],
+          "abstracts": [
+            {"value": "We describe the evolution of Rucio data placement policies for HL-LHC computing.", "source": "arXiv"}
+          ],
+          "arxiv_eprints": [
+            {"value": "2405.01002", "categories": ["physics.comp-ph", "hep-ex"]}
+          ],
+          "authors": [
+            {
+              "full_name": "Barisits, Martin",
+              "ids": [
+                {"schema": "ORCID", "value": "0000-0002-1111-2222"}
+              ],
+              "affiliations": [
+                {"value": "CERN"}
+              ]
+            }
+          ],
+          "inspire_categories": [
+            {"term": "Computing"}
+          ],
+          "earliest_date": "2024-05",
+          "citation_count": 3
+        }
+      },
+      {
+        "id": "2790003",
+        "created": "2024-01-15T10:00:00.000000+00:00",
+        "updated": "2024-05-22T16:45:30.250000+00:00",
+        "links": {
+          "json": "https://inspirehep.net/api/literature/2790003?format=json"
+        },
+        "metadata": {
+          "control_number": 2790003,
+          "titles": [
+            {"title": "Awkward Array: columnar analysis of nested HEP data"}
+          ],
+          "abstracts": [
+            {"value": "Awkward Array brings NumPy-like idioms to nested, variable-length physics data."}
+          ],
+          "dois": [
+            {"value": "https://doi.org/10.5281/ZENODO.4341376", "source": "Zenodo"}
+          ],
+          "authors": [
+            {
+              "full_name": "Pivarski, Jim",
+              "ids": [
+                {"schema": "ORCID", "value": "0000-0002-6649-343X"}
+              ],
+              "affiliations": [
+                {"value": "Princeton U."}
+              ]
+            }
+          ],
+          "inspire_categories": [
+            {"term": "Computing"},
+            {"term": "Other"}
+          ],
+          "earliest_date": "2024",
+          "citation_count": 0,
+          "public_notes": [
+            {"value": "Software paper"},
+            {"value": "Code available at https://github.com/scikit-hep/awkward"}
+          ]
+        }
+      }
+    ],
+    "total": 8
+  },
+  "links": {
+    "self": "https://inspirehep.net/api/literature/?q=primarch%20hep-ex%20and%20du%20%3E%3D%202024-05-01&size=3&page=1&fields=control_number,titles,abstracts,dois,arxiv_eprints,authors,inspire_categories,earliest_date,citation_count,publication_info,public_notes,urls",
+    "next": "https://inspirehep.net/api/literature/?q=primarch%20hep-ex%20and%20du%20%3E%3D%202024-05-01&size=3&page=2&fields=control_number,titles,abstracts,dois,arxiv_eprints,authors,inspire_categories,earliest_date,citation_count,publication_info,public_notes,urls"
+  },
+  "sort_options": [
+    {"value": "mostrecent", "title": "Most Recent"},
+    {"value": "mostcited", "title": "Most Cited"}
+  ]
+}

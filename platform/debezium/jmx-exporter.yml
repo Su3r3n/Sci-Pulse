@@ -1,0 +1,11 @@
+# JMX Prometheus exporter rules for the Debezium Connect worker (C7, spec wave2-s3-round3 section 2).
+# Loaded by the javaagent in KAFKA_OPTS (see Dockerfile): port 9404, this file.
+# Scraped by Prometheus as job "connect", target connect:9404.
+rules:
+  # Postgres streaming state of the registry CDC connector (registry-postgres, topic.prefix = cdc.registry).
+  # Connected is a boolean; the exporter maps it to 1 / 0.
+  - pattern: 'debezium\.postgres<type=connector-metrics,\s*context=streaming,\s*server=([^,>]+)><>Connected'
+    name: debezium_streaming_connected
+    type: GAUGE
+    labels:
+      server: "$1"

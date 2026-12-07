@@ -337,6 +337,8 @@ def _ch_topics_in_hour(hour: datetime, end: datetime) -> list:
 
 
 def _repair(spark, hour: datetime) -> int:
+    # First action: refuse an open hour or empty bronze before any read or CH query.
+    check_repair_allowed(hour, _max_kafka_ts(spark))
     end = hour + HOUR
     hour_text = hour.strftime(DT_FORMAT)
 

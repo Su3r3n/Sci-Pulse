@@ -1,0 +1,82 @@
+{
+  "hits": {
+    "hits": [
+      {
+        "id": "2790101",
+        "created": "2024-05-10T10:00:00.000000+00:00",
+        "updated": "2024-05-23T10:00:00.000000+00:00",
+        "metadata": {
+          "control_number": 2790101,
+          "abstracts": [{"value": "Record without titles: expected DLQ missing_title."}],
+          "dois": [{"value": "10.5555/inspire-dlq-0101"}],
+          "authors": [{"full_name": "Author, Alpha", "affiliations": [{"value": "CERN"}]}],
+          "inspire_categories": [{"term": "Experiment-HEP"}],
+          "earliest_date": "2024-05-10",
+          "citation_count": 0
+        }
+      },
+      {
+        "id": "2790102",
+        "created": "2024-05-10T10:00:00.000000+00:00",
+        "updated": "2024-05-23T10:01:00.000000+00:00",
+        "metadata": {
+          "control_number": 2790102,
+          "titles": [{"title": "Record with a malformed DOI"}],
+          "dois": [{"value": "not-a-doi"}],
+          "authors": [{"full_name": "Author, Beta", "affiliations": [{"value": "FNAL"}]}],
+          "inspire_categories": [{"term": "Experiment-HEP"}],
+          "earliest_date": "2024-05-10",
+          "citation_count": 1
+        }
+      },
+      {
+        "id": "2790103",
+        "created": "2024-05-10T10:00:00.000000+00:00",
+        "updated": "2024-05-23T10:02:00.000000+00:00",
+        "metadata": {
+          "control_number": 2790103,
+          "titles": [{"title": "Record without authors"}],
+          "dois": [{"value": "10.5555/inspire-dlq-0103"}],
+          "inspire_categories": [{"term": "Experiment-HEP"}],
+          "earliest_date": "2024-05-10",
+          "citation_count": 2
+        }
+      },
+      {
+        "id": "2790104",
+        "created": "2024-05-10T10:00:00.000000+00:00",
+        "updated": "2024-05-23T10:03:00.000000+00:00",
+        "metadata": {
+          "control_number": 2790104,
+          "titles": [{"title": "Record published in the future"}],
+          "dois": [{"value": "10.5555/inspire-dlq-0104"}],
+          "authors": [{"full_name": "Author, Delta", "affiliations": [{"value": "SLAC"}]}],
+          "inspire_categories": [{"term": "Experiment-HEP"}],
+          "earliest_date": "2099-01-01",
+          "citation_count": 0
+        }
+      },
+      {
+        "id": "2790105",
+        "created": "2024-05-10T10:00:00.000000+00:00",
+        "updated": "2024-05-23T10:04:00.000000+00:00",
+        "metadata": {
+          "control_number": 2790105,
+          "titles": [{"title": "Record without earliest_date"}],
+          "dois": [{"value": "10.5555/inspire-dlq-0105"}],
+          "authors": [{"full_name": "Author, Epsilon", "affiliations": [{"value": "KEK"}]}],
+          "inspire_categories": [{"term": "Experiment-HEP"}],
+          "citation_count": 0
+        }
+      }
+    ],
+    "total": 8
+  },
+  "links": {
+    "self": "https://inspirehep.net/api/literature/?q=primarch%20hep-ex%20and%20du%20%3E%3D%202024-05-01&size=3&page=2&fields=control_number,titles,abstracts,dois,arxiv_eprints,authors,inspire_categories,earliest_date,citation_count,publication_info,public_notes,urls"
+  },
+  "sort_options": [
+    {"value": "mostrecent", "title": "Most Recent"},
+    {"value": "mostcited", "title": "Most Cited"}
+  ]
+}

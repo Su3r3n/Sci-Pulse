@@ -318,3 +318,100 @@ def test_cli_first_run_has_no_baseline(cli, clean_df):
                "--dag-run-id", "d") == 0
     r = row_count_result(cli.written)
     assert r["success"] and "prev=none" in r["observed"], r
+
+
+# --- M3: --accept-row-count подтверждает только рост (spec round3 §1 «M3», §4 «M3») ---------------
+# accept_row_count(results, approved_by) -> list, числа из observed «rows=N prev=M».
+# rows > prev — подтверждается; rows < prev — success=False и к observed добавляется
+# « accept_refused=row_count_decreased approved_by=<кто>»; prev=none и rows == prev — запись не меняется.
+
+REFUSED = " accept_refused=row_count_decreased approved_by={who}"
+
+
+def _rc(observed, success):
+    return {"run_id": "m3", "dag_run_id": "d", "suite": "silver_papers", "ts": datetime(2026, 12, 7, 10),
+            "expectation": dq_run.ROW_COUNT_EXPECTATION, "severity": "error", "success": success,
+            "observed": observed}
+
+
+def _other(expectation, success, observed):
+    return {**_rc(observed, success), "expectation": expectation}
+
+
+def _row(results):
+    got = [r for r in results if r["expectation"] == dq_run.ROW_COUNT_EXPECTATION]
+    assert len(got) == 1, results
+    return got[0]
+
+
+def test_m3_accept_growth_is_confirmed():
+    before = [_rc("rows=20 prev=4 change_pct=400.00", False)]
+    after = _row(dq_run.accept_row_count(before, "alice.ops"))
+    assert after["success"] is True
+    assert after["observed"].startswith("rows=20 prev=4 change_pct=400.00")
+    assert "approved_by=alice.ops" in after["observed"]
+    assert "accept_refused" not in after["observed"]
+
+
+def test_m3_accept_decrease_is_refused():
+    observed = "rows=1 prev=4 change_pct=75.00"
+    before = [_rc(observed, False)]
+    after = _row(dq_run.accept_row_count(before, "bob"))
+    assert after["success"] is False
+    assert after["observed"] == observed + REFUSED.format(who="bob")
+
+
+def test_m3_accept_decrease_does_not_mutate_input():
+    before = [_rc("rows=1 prev=4 change_pct=75.00", False)]
+    snapshot = [dict(r) for r in before]
+    dq_run.accept_row_count(before, "bob")
+    assert before == snapshot
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        "rows=4 prev=none",                 # первый прогон: базы нет
+        "rows=4 prev=4 change_pct=0.00",    # число строк не изменилось
+    ],
+)
+def test_m3_accept_prev_none_or_equal_leaves_record_unchanged(observed):
+    before = [_rc(observed, True)]
+    after = dq_run.accept_row_count(before, "alice")
+    assert after == before
+
+
+def test_m3_accept_decrease_leaves_other_checks_untouched():
+    before = [
+        _other("pattern:doi", False, "bad=1 scope=all"),
+        _rc("rows=1 prev=4 change_pct=75.00", False),
+        _other("not_null:title", True, "nulls=0 scope=all"),
+    ]
+    after = dq_run.accept_row_count(before, "bob")
+    assert [r for r in after if r["expectation"] != dq_run.ROW_COUNT_EXPECTATION] == [
+        r for r in before if r["expectation"] != dq_run.ROW_COUNT_EXPECTATION
+    ]
+
+
+def test_m3_cli_accept_decrease_exits_1_and_records_refusal(cli, spark, clean_df):
+    one = spark.createDataFrame(clean_rows()[:1], schema=SILVER_DDL)  # 4 -> 1: -75 % > порога
+    assert cli({"silver_papers": clean_df}, "--suites", "silver_papers", "--run-id", "m3a",
+               "--dag-run-id", "d") == 0
+    rc = cli({"silver_papers": one}, "--suites", "silver_papers", "--fail-on", "error", "--run-id", "m3b",
+             "--dag-run-id", "d", "--accept-row-count", "--approved-by", "bob")
+    assert rc == 1
+    r = row_count_result(cli.written)
+    assert not r["success"]  # в CH success уходит как 0/1
+    assert r["observed"].startswith("rows=1 prev=4")
+    assert r["observed"].endswith(REFUSED.format(who="bob")), r
+
+
+def test_m3_cli_accept_growth_exits_0(cli, spark, clean_df):
+    grown = spark.createDataFrame(many_clean_rows(20), schema=SILVER_DDL)  # 4 -> 20: +400 % > порога
+    assert cli({"silver_papers": clean_df}, "--suites", "silver_papers", "--run-id", "m3c",
+               "--dag-run-id", "d") == 0
+    rc = cli({"silver_papers": grown}, "--suites", "silver_papers", "--fail-on", "error", "--run-id", "m3d",
+             "--dag-run-id", "d", "--accept-row-count", "--approved-by", "alice")
+    assert rc == 0
+    r = row_count_result(cli.written)
+    assert r["success"] and "approved_by=alice" in r["observed"], r

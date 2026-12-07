@@ -220,7 +220,7 @@ def run_suite(
 
 
 def accept_row_count(results: list, approved_by: str) -> list:
-    """Owner acceptance (--accept-row-count, review F): row_count_change of silver_papers passes.
+    """Owner acceptance (--accept-row-count, review F): a row_count_change of silver_papers with rows > prev passes.
 
     The observed text keeps the real numbers and adds the approver, so the audit row shows both. Other
     expectations are returned unchanged. Returns new dicts; `results` is not modified.
@@ -228,7 +228,13 @@ def accept_row_count(results: list, approved_by: str) -> list:
     out = []
     for r in results:
         if r["suite"] == "silver_papers" and r["expectation"] == ROW_COUNT_EXPECTATION:
-            r = {**r, "success": True, "observed": f"{r['observed']} approved_by={approved_by} accepted=1"}
+            m = re.search(r"rows=(\d+)\s+prev=(\d+)", r["observed"])
+            if m and int(m.group(1)) < int(m.group(2)):
+                # A drop in rows is never accepted: the check stays failed, the refusal is recorded.
+                r = {**r, "success": False,
+                     "observed": f"{r['observed']} accept_refused=row_count_decreased approved_by={approved_by}"}
+            elif m and int(m.group(1)) > int(m.group(2)):
+                r = {**r, "success": True, "observed": f"{r['observed']} approved_by={approved_by} accepted=1"}
         out.append(r)
     return out
 

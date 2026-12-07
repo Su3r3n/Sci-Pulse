@@ -62,6 +62,12 @@ type appConfig struct {
 	ArxivBaseURL     string        `env:"ARXIV_BASE_URL" default:"https://export.arxiv.org/oai2"`
 	ArxivSets        string        `env:"ARXIV_SETS" default:"cs,physics:hep-ex,physics:hep-ph"`
 	ArxivPoliteDelay time.Duration `env:"ARXIV_POLITE_DELAY" default:"3s"`
+
+	InspireBaseURL         string        `env:"INSPIRE_BASE_URL" default:"https://inspirehep.net/api"`
+	InspireDefaultQuery    string        `env:"INSPIRE_DEFAULT_QUERY" default:"primarch hep-ex"`
+	InspirePageSize        int           `env:"INSPIRE_PAGE_SIZE" default:"100"`
+	InspirePoliteDelay     time.Duration `env:"INSPIRE_POLITE_DELAY" default:"1s"` // never below 1s
+	InspireInitialLookback time.Duration `env:"INSPIRE_INITIAL_LOOKBACK" default:"168h"`
 }
 
 func main() {
@@ -86,7 +92,7 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("harvester", flag.ContinueOnError)
 	once := fs.Bool("once", false, "run a single harvest pass and exit")
 	offline := fs.Bool("offline", false, "read cached payloads from data/cache without network calls")
-	sourcesFlag := fs.String("sources", "openalex,arxiv", "comma-separated list of enabled sources: "+strings.Join(knownSources, ","))
+	sourcesFlag := fs.String("sources", "openalex,arxiv,inspire", "comma-separated list of enabled sources: "+strings.Join(knownSources, ","))
 	untilFlag := fs.String("until", "", "RFC3339 time (UTC); with --once a source whose every cursor reached it is skipped; ignored in daemon mode and with --offline")
 	lockWait := fs.Duration("lock-wait", 40*time.Minute, "how long a batch waits for its source lock before the run fails")
 	if err := fs.Parse(args); err != nil {
@@ -384,6 +390,18 @@ func buildSources(
 				Cache:       diskCache,
 				Metrics:     m,
 				Logger:      logger,
+			}))
+		case "inspire":
+			out = append(out, source.NewInspireSource(source.InspireConfig{
+				BaseURL:         cfg.InspireBaseURL,
+				Query:           cfg.InspireDefaultQuery,
+				PageSize:        cfg.InspirePageSize,
+				PoliteDelay:     cfg.InspirePoliteDelay,
+				InitialLookback: cfg.InspireInitialLookback,
+				Offline:         offline,
+				Cache:           diskCache,
+				Metrics:         m,
+				Logger:          logger,
 			}))
 		default:
 			return nil, fmt.Errorf("unsupported source %q", name)
