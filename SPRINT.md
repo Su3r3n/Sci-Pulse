@@ -5,11 +5,11 @@
 Полная проверка: на стенде владельца (Ubuntu): docker build airflow и grafana, make nuke && make up-full, ручной запуск DAG scipulse_etl
 
 - [r] C3. Источник INSPIRE | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1
-- [ ] C2. harvester replay-dlq | тип: code | риск: обычный | ревью: required | зависит: C3 | исп.: coder-1
+- [r] C2. harvester replay-dlq | тип: code | риск: обычный | ревью: required | зависит: C3 | исп.: coder-1
 - [ ] C7. JMX-агент Debezium | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1
 - [x] M3. accept-row-count только рост | тип: code | риск: данные | ревью: required | зависит: нет | исп.: coder-2
 - [x] M6. check_repair_allowed в _repair | тип: code | риск: данные | ревью: required | зависит: M3 | исп.: coder-2
-- [ ] P2a. steps.sh, maintenance.py, rows_out | тип: code | риск: обычный | ревью: optional | зависит: M6 | исп.: coder-2
+- [x] P2a. steps.sh, maintenance.py, rows_out | тип: code | риск: обычный | ревью: optional | зависит: M6 | исп.: coder-2
 - [ ] P2b. DAG и scipulse_lib | тип: code | риск: обычный | ревью: required | зависит: P2a | исп.: coder-2
 - [ ] P2c. Образ Airflow, compose, Makefile | тип: code | риск: обычный | ревью: optional | зависит: P2b | исп.: coder-2
 - [ ] P4a. Представления CH, гранты, job connect | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-2

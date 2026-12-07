@@ -83,12 +83,14 @@ def main() -> None:
     latest_snap = get_latest_snapshot_id(spark, "lake.bronze.raw_events")
     if latest_snap is None:
         print("bronze.raw_events has no snapshots yet; nothing to process.")
+        print("rows_out=0")
         spark.stop()
         return
 
     last_snap = get_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events")
     if last_snap is not None and last_snap == latest_snap:
         print(f"Already at latest snapshot {latest_snap}; nothing to process.")
+        print("rows_out=0")
         spark.stop()
         return
 
@@ -104,9 +106,11 @@ def main() -> None:
         F.col("topic").startswith("raw.papers.") & (F.length(F.col("value")) > 5)
     )
 
-    if bronze_df.rdd.isEmpty():
+    batch_rows = bronze_df.count()
+    if batch_rows == 0:
         set_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events", latest_snap)
         print(f"No new paper events up to snapshot {latest_snap}.")
+        print("rows_out=0")
         spark.stop()
         return
 
@@ -238,6 +242,7 @@ def main() -> None:
 
     set_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events", latest_snap)
     print(f"Merged paper updates up to snapshot {latest_snap}.")
+    print(f"rows_out={batch_rows}")
     spark.stop()
 
 

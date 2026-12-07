@@ -253,6 +253,7 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
     hours = closed_hours(start, end, max_ts)
     if not hours:
         print(f"reconcile: no closed hours in window {start}..{end} (max kafka_ts={max_ts})")
+        print("rows_out=0")
         return 0
     lo, hi = hours[0], hours[-1] + HOUR
     hour_set = set(hours)
@@ -321,6 +322,7 @@ def _check(spark, start: datetime, end: datetime, tol: float) -> int:
     print(f"reconcile: run_id={run_id} hours={len(hours)} pairs={len(rows)} mismatches={len(bad)}")
     for r in bad:
         print(f"  {r['status']} topic={r['topic']} hour={r['hour']} bronze={r['bronze_cnt']} ch={r['ch_cnt']}")
+    print(f"rows_out={len(rows)}")
     return 0
 
 

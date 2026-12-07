@@ -354,6 +354,7 @@ def _run(suites: list, args) -> int:
     errors = [r for r in results if r["severity"] == "error" and not r["success"]]
     warns = [r for r in results if r["severity"] == "warn" and not r["success"]]
     print(f"dq_run: checks={len(results)} error_failures={len(errors)} warn_failures={len(warns)}")
+    print(f"rows_out={len(results)}")
     if args.fail_on == "error" and errors:
         return 1
     return 0

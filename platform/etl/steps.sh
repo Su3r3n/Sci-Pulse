@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Single entry point for ETL steps: bash /opt/etl/steps.sh <step> [args...]
+# The last stdout line is always rows_out=<int> (the job's last such line, else 0);
+# the exit code is the job's exit code. Unknown step / no step: exit 2.
+set -euo pipefail
+
+SPARK_SUBMIT="${SPARK_HOME:-/opt/spark}/bin/spark-submit --master local[*] --conf spark.driver.memory=2g"
+JOBS_DIR="${SCIPULSE_JOBS_DIR:-/opt/spark/jobs}"
+DQ_DIR="${SCIPULSE_DQ_DIR:-/opt/spark/dq}"
+HARVESTER_BIN="${HARVESTER_BIN:-/usr/local/bin/harvester}"
+export PYTHONPATH="$JOBS_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+STEPS="harvest bronze_ingest bronze_to_silver enrich_projects link_entities dq_silver gold_trends gold_impact dq_gold reconcile maintenance_rewrite maintenance_expire maintenance_orphans backfill_openalex replay_dlq"
+
+# Run a command, pass its stdout through, then print rows_out=<int>; keep its exit code.
+run_job() {
+  local out rc=0 n
+  out="$(mktemp)"
+  "$@" | tee "$out" || rc=$?
+  rc="${rc:-0}"
+  n="$(grep -E '^rows_out=[0-9]+$' "$out" | tail -n 1 || true)"
+  rm -f "$out"
+  echo "${n:-rows_out=0}"
+  return "$rc"
+}
+
+spark_job() { run_job $SPARK_SUBMIT "$@"; }
+
+step_harvest() {
+  local mode=()
+  [ "${HARVESTER_MODE:-}" = "--offline" ] && mode=(--offline)
+  run_job "$HARVESTER_BIN" harvest ${mode[@]+"${mode[@]}"} "$@"
+}
+step_bronze_ingest() { spark_job "$JOBS_DIR/bronze_ingest.py" "$@"; }
+step_bronze_to_silver() { spark_job "$JOBS_DIR/bronze_to_silver.py" "$@"; }
+step_enrich_projects() { spark_job "$JOBS_DIR/enrich_projects.py" "$@"; }
+step_link_entities() {
+  if [ ! -f "$JOBS_DIR/link_entities.py" ]; then
+    echo "skip: link_entities.py not present (S4-5)"
+    echo "rows_out=0"
+    return 0
+  fi
+  spark_job "$JOBS_DIR/link_entities.py" "$@"
+}
+step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers}" --fail-on error "$@"; }
+step_gold_trends() { spark_job "$JOBS_DIR/silver_to_gold_trends.py" "$@"; }
+step_gold_impact() { spark_job "$JOBS_DIR/silver_to_gold_impact.py" "$@"; }
+step_dq_gold() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_GOLD_SUITES:-gold_post}" --fail-on error "$@"; }
+step_reconcile() { spark_job "$JOBS_DIR/reconcile.py" "$@"; }
+step_maintenance_rewrite() { spark_job "$JOBS_DIR/maintenance.py" --action rewrite "$@"; }
+step_maintenance_expire() { spark_job "$JOBS_DIR/maintenance.py" --action expire "$@"; }
+step_maintenance_orphans() { spark_job "$JOBS_DIR/maintenance.py" --action orphans "$@"; }
+step_backfill_openalex() {
+  echo "not implemented (P7, S4-6)" >&2
+  echo "rows_out=0"
+  return 1
+}
+step_replay_dlq() {
+  local dry=()
+  [ "${DRY_RUN:-}" = "true" ] && dry=(--dry-run)
+  run_job "$HARVESTER_BIN" replay-dlq --reason "${REASON:-}" --since "${SINCE:-}" ${dry[@]+"${dry[@]}"}
+}
+
+step="${1:-}"
+if [ -z "$step" ] || ! [[ " $STEPS " == *" $step "* ]]; then
+  echo "usage: steps.sh <step> [args...]; unknown step: '${step}'; steps: $STEPS" >&2
+  exit 2
+fi
+shift
+"step_$step" "$@"

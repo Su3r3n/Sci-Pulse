@@ -41,6 +41,7 @@ def main() -> None:
 
     if agg.rdd.isEmpty():
         print("No rows to write to dm_research_trends.")
+        print("rows_out=0")
         spark.stop()
         return
 
@@ -50,6 +51,7 @@ def main() -> None:
     ]
 
     ch_http_exec("TRUNCATE TABLE IF EXISTS scipulse.dm_research_trends_stage")
+    written = agg.count()
     agg.write.jdbc(
         url=ch_jdbc_url(),
         table="dm_research_trends_stage",
@@ -64,6 +66,7 @@ def main() -> None:
 
     ch_http_exec("TRUNCATE TABLE IF EXISTS scipulse.dm_research_trends_stage")
     print(f"Replaced {len(partitions)} partition(s) in dm_research_trends: {partitions}")
+    print(f"rows_out={written}")
     spark.stop()
 
 

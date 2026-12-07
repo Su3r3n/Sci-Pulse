@@ -40,6 +40,7 @@ def main() -> None:
 
     if agg.rdd.isEmpty():
         print("No rows to write to dm_hep_software_impact.")
+        print("rows_out=0")
         spark.stop()
         return
 
@@ -75,6 +76,7 @@ def main() -> None:
 
     ch_http_exec("TRUNCATE TABLE IF EXISTS scipulse.dm_hep_software_impact_stage")
     print(f"Replaced {len(partitions)} partition(s) in dm_hep_software_impact: {partitions}")
+    print(f"rows_out={written}")
     spark.stop()
 
 

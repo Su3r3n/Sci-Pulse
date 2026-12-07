@@ -24,6 +24,7 @@ import (
 	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/ratelimit"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/registry"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/replay"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/runner"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/scheduler"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/sink"
@@ -84,6 +85,8 @@ func run(args []string) error {
 		case "run":
 			mode = "daemon"
 			args = args[1:]
+		case "replay-dlq":
+			return runReplayDLQ(args[1:])
 		default:
 			return fmt.Errorf("unknown subcommand %q (expected 'run' or flags)", args[0])
 		}
@@ -312,6 +315,56 @@ func run(args []string) error {
 	default:
 	}
 	logger.Info("harvester exited cleanly")
+	return nil
+}
+
+// replayEnv is the configuration of replay-dlq. It needs Kafka and the Schema Registry, not the state DB.
+type replayEnv struct {
+	KafkaBrokers      string `env:"KAFKA_BROKERS" default:"kafka:9092"`
+	SchemaRegistryURL string `env:"SCHEMA_REGISTRY_URL" default:"http://schema-registry:8081"`
+}
+
+// runReplayDLQ implements `harvester replay-dlq --reason <code> --since <RFC3339> [--dry-run] [--max N]`.
+func runReplayDLQ(args []string) error {
+	fs := flag.NewFlagSet("replay-dlq", flag.ContinueOnError)
+	reason := fs.String("reason", "", "DLQ reason code to replay, e.g. bad_doi (required)")
+	since := fs.String("since", "", "RFC3339 time; replay only envelopes with failed_at at or after it (required)")
+	dryRun := fs.Bool("dry-run", false, "evaluate the rules and report the outcome; publish and commit nothing")
+	maxN := fs.Int("max", 0, "stop after this many matched envelopes (0 = no limit)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*reason) == "" {
+		return errors.New("replay-dlq: --reason is required")
+	}
+	sinceT, err := time.Parse(time.RFC3339, strings.TrimSpace(*since))
+	if err != nil {
+		return fmt.Errorf("replay-dlq: --since must be RFC3339: %w", err)
+	}
+	if *maxN < 0 {
+		return errors.New("replay-dlq: --max must not be negative")
+	}
+
+	var env replayEnv
+	if err := config.Load(&env); err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := replay.Run(ctx, replay.Config{
+		Brokers: splitCSV(env.KafkaBrokers),
+		Group:   "harvester-replay-dlq-" + strings.TrimSpace(*reason),
+		Reason:  strings.TrimSpace(*reason),
+		Since:   sinceT.UTC(),
+		DryRun:  *dryRun,
+		Max:     *maxN,
+	}, replay.NewAvroCodec(env.SchemaRegistryURL))
+	if err != nil {
+		return fmt.Errorf("replay-dlq: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "replay-dlq: reason=%s dry_run=%t scanned=%d matched=%d published=%d requeued=%d\n",
+		strings.TrimSpace(*reason), *dryRun, st.Scanned, st.Matched, st.Published, st.Requeued)
 	return nil
 }
 

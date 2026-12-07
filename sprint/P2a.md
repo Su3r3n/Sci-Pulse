@@ -13,3 +13,9 @@ CHECK: bash -n platform/etl/steps.sh && python -m pytest platform/spark -q && py
 TESTS FIRST: yes
 REVIEW: optional
 DEPENDS ON: M6
+
+## Отчёт junior, попытка 1
+STATUS: done
+RESULT: Созданы steps.sh (15 шагов, rows_out последней строкой, код джобы сохраняется, неизвестный шаг -> 2) и maintenance.py (CALL lake.system.*, §8.5, main(argv)->int). rows_out печатают bronze_to_silver (строки батча, count вместо rdd.isEmpty), gold_trends, gold_impact, reconcile (пары), dq_run (число проверок). CHECK зелёный: tests/spark 86, platform/spark 63, tests 185 (1 skipped), bash -n ок.
+FILES: platform/etl/steps.sh, platform/spark/maintenance.py, platform/spark/{bronze_to_silver,silver_to_gold_trends,silver_to_gold_impact,reconcile}.py, platform/dq/dq_run.py
+ISSUES: dq_gold использует suite gold_post (DQ_GOLD_SUITES), по спеке не уточнено; в gold_trends добавлен agg.count() (лишний проход). Не коммитила, PROJECT_MAP/AGENTS не трогала.

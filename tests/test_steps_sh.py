@@ -1,0 +1,198 @@
+"""platform/etl/steps.sh по контракту (docs/plans/wave2-s3-round3-spec.md, раздел 2 «steps.sh», раздел 4).
+
+    bash /opt/etl/steps.sh <step> [args…]
+    SPARK_SUBMIT=${SPARK_HOME:-/opt/spark}/bin/spark-submit …, JOBS_DIR=${SCIPULSE_JOBS_DIR:-…},
+    DQ_DIR=${SCIPULSE_DQ_DIR:-…}, HARVESTER_BIN=${HARVESTER_BIN:-/usr/local/bin/harvester}.
+    Последняя строка stdout всегда rows_out=<int>: последняя строка ^rows_out=[0-9]+$ из вывода джобы, иначе 0.
+    Код выхода шага равен коду джобы; неизвестный шаг или неверные аргументы — 2 и сообщение в stderr.
+
+spark-submit и harvester подменены заглушками (лежат и в PATH, и там, куда указывают SPARK_HOME и
+HARVESTER_BIN). Заглушка пишет свои аргументы и PYTHONPATH в файл, печатает STUB_OUT и выходит с STUB_RC.
+
+Допущение тестера: шаг replay_dlq берёт параметры из окружения REASON, SINCE и DRY_RUN (true|false),
+так DAG передаёт params через env=.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+STEPS_SH = REPO_ROOT / "platform" / "etl" / "steps.sh"
+ROWS_OUT = re.compile(r"^rows_out=[0-9]+$")
+
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash not found")
+
+STUB = """#!/usr/bin/env bash
+{
+  echo "CALL $(basename "$0")"
+  for a in "$@"; do echo "ARG $a"; done
+  echo "PYTHONPATH ${PYTHONPATH:-}"
+} >> "$STUB_LOG"
+if [ -n "${STUB_OUT:-}" ]; then printf '%b\\n' "$STUB_OUT"; fi
+exit "${STUB_RC:-0}"
+"""
+
+SPARK_STEPS = [
+    ("bronze_ingest", ["--trigger", "availableNow"]),
+    ("bronze_to_silver", []),
+    ("enrich_projects", []),
+    ("dq_silver", ["--run-id", "dq_silver-20261207T030000-1", "--dag-run-id", "scheduled__2026-12-07"]),
+    ("gold_trends", []),
+    ("gold_impact", []),
+    ("dq_gold", ["--run-id", "dq_gold-20261207T030000-1", "--dag-run-id", "scheduled__2026-12-07"]),
+    ("reconcile", ["--window", "2026-12-06T03:00:00+00:00..2026-12-07T03:00:00+00:00"]),
+    ("maintenance_rewrite", []),
+    ("maintenance_expire", []),
+    ("maintenance_orphans", []),
+]
+
+
+@pytest.fixture
+def env(tmp_path):
+    spark_home = tmp_path / "spark"
+    (spark_home / "bin").mkdir(parents=True)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for path in (spark_home / "bin" / "spark-submit", bindir / "spark-submit", bindir / "harvester"):
+        path.write_text(STUB)
+        path.chmod(0o755)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    dq = tmp_path / "dq"
+    dq.mkdir()
+    e = {k: v for k, v in os.environ.items() if k not in ("HARVESTER_MODE", "REASON", "SINCE", "DRY_RUN")}
+    e.update(
+        PATH=f"{bindir}{os.pathsep}{e.get('PATH', '')}",
+        SPARK_HOME=str(spark_home),
+        SCIPULSE_JOBS_DIR=str(jobs),
+        SCIPULSE_DQ_DIR=str(dq),
+        HARVESTER_BIN=str(bindir / "harvester"),
+        STUB_LOG=str(tmp_path / "calls.log"),
+    )
+    return e
+
+
+def run_step(env, *args, **extra):
+    e = dict(env)
+    e.update(extra)
+    return subprocess.run(["bash", str(STEPS_SH), *args], env=e, capture_output=True, text=True, timeout=60)
+
+
+def calls(env):
+    log = Path(env["STUB_LOG"])
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def stub_args(env):
+    return [line[4:] for line in calls(env) if line.startswith("ARG ")]
+
+
+def last_line(stdout):
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    assert lines, "stdout is empty"
+    return lines[-1]
+
+
+def test_bash_syntax():
+    assert STEPS_SH.exists(), f"{STEPS_SH} is missing"
+    res = subprocess.run(["bash", "-n", str(STEPS_SH)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_starts_with_strict_mode():
+    assert "set -euo pipefail" in STEPS_SH.read_text()
+
+
+@pytest.mark.parametrize("step,args", SPARK_STEPS, ids=[s for s, _ in SPARK_STEPS])
+def test_spark_step_last_line_is_job_rows_out(env, step, args):
+    res = run_step(env, step, *args, STUB_OUT="starting\\nrows_out=5\\nrows_out=42\\ndone")
+    assert res.returncode == 0, res.stderr
+    assert last_line(res.stdout) == "rows_out=42"
+    assert any(line == "CALL spark-submit" for line in calls(env)), "spark-submit was not called"
+
+
+@pytest.mark.parametrize("step", ["bronze_to_silver", "gold_trends", "reconcile"])
+def test_rows_out_zero_without_line_from_job(env, step):
+    res = run_step(env, step, STUB_OUT="no counter here\\nrows_out=abc")
+    assert res.returncode == 0, res.stderr
+    assert last_line(res.stdout) == "rows_out=0"
+
+
+@pytest.mark.parametrize("rc", [1, 3])
+def test_job_exit_code_is_kept(env, rc):
+    res = run_step(env, "bronze_to_silver", STUB_OUT="rows_out=9", STUB_RC=str(rc))
+    assert res.returncode == rc
+    assert ROWS_OUT.match(last_line(res.stdout))
+
+
+def test_unknown_step_exits_2(env):
+    res = run_step(env, "no_such_step")
+    assert res.returncode == 2
+    assert res.stderr.strip()
+    assert calls(env) == []
+
+
+def test_missing_step_exits_2(env):
+    res = run_step(env)
+    assert res.returncode == 2
+    assert res.stderr.strip()
+
+
+def test_link_entities_without_job_file_is_skipped(env):
+    assert not (Path(env["SCIPULSE_JOBS_DIR"]) / "link_entities.py").exists()
+    res = run_step(env, "link_entities", STUB_OUT="rows_out=7")
+    assert res.returncode == 0, res.stderr
+    assert "skip" in res.stdout
+    assert last_line(res.stdout) == "rows_out=0"
+    assert calls(env) == [], "nothing must be submitted without link_entities.py"
+
+
+def test_dq_step_has_jobs_dir_on_pythonpath(env):
+    res = run_step(env, "dq_silver", "--run-id", "r", "--dag-run-id", "d", STUB_OUT="rows_out=4")
+    assert res.returncode == 0, res.stderr
+    pp = [line[len("PYTHONPATH "):] for line in calls(env) if line.startswith("PYTHONPATH ")]
+    assert pp and env["SCIPULSE_JOBS_DIR"] in pp[-1].split(":")
+
+
+def test_harvest_offline_mode_adds_flag(env):
+    res = run_step(env, "harvest", "--sources", "openalex", HARVESTER_MODE="--offline", STUB_OUT="rows_out=3")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(env)
+    assert "--offline" in args
+    assert "--sources" in args and "openalex" in args
+    assert last_line(res.stdout) == "rows_out=3"
+
+
+def test_harvest_without_mode_has_no_offline(env):
+    res = run_step(env, "harvest", "--sources", "openalex")
+    assert res.returncode == 0, res.stderr
+    assert "--offline" not in stub_args(env)
+    assert last_line(res.stdout) == "rows_out=0"
+
+
+def test_backfill_openalex_not_implemented(env):
+    res = run_step(env, "backfill_openalex")
+    assert res.returncode == 1
+    assert "not implemented" in res.stdout + res.stderr
+
+
+def test_replay_dlq_passes_reason_since_dry_run(env):
+    res = run_step(env, "replay_dlq", REASON="bad_doi", SINCE="2026-12-01T00:00:00Z", DRY_RUN="true")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(env)
+    assert args[0] == "replay-dlq"
+    assert args[args.index("--reason") + 1] == "bad_doi"
+    assert args[args.index("--since") + 1] == "2026-12-01T00:00:00Z"
+    assert "--dry-run" in args
+    assert ROWS_OUT.match(last_line(res.stdout))
+
+
+def test_replay_dlq_without_dry_run(env):
+    res = run_step(env, "replay_dlq", REASON="bad_doi", SINCE="2026-12-01T00:00:00Z", DRY_RUN="false")
+    assert res.returncode == 0, res.stderr
+    assert "--dry-run" not in stub_args(env)
