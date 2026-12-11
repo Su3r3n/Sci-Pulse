@@ -1,7 +1,9 @@
 """Shared SparkSession, Iceberg DDL, watermark, and ClickHouse JDBC/HTTP helpers."""
 
+import argparse
 import json
 import os
+import re
 from typing import Optional
 
 import requests
@@ -155,6 +157,18 @@ def ensure_tables(spark: SparkSession) -> None:
         """
     )
 
+    link_cols = """
+          paper_key      string,
+          repo_full_name string,
+          rule           string,
+          confidence     double,
+          evidence       string,
+          linked_at      timestamp"""
+    spark.sql(f"CREATE TABLE IF NOT EXISTS lake.silver.paper_repo_links ({link_cols}\n        ) USING iceberg")
+    spark.sql(
+        f"CREATE TABLE IF NOT EXISTS lake.silver.paper_repo_links_review ({link_cols},\n          review_status string\n        ) USING iceberg"
+    )
+
     spark.sql(
         """
         CREATE TABLE IF NOT EXISTS lake.ops.job_watermarks (
@@ -298,3 +312,47 @@ def ch_insert_json(table: str, rows: list) -> int:
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP insert error {resp.status_code}: {resp.text}")
     return len(rows)
+
+
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+
+
+def parse_months(value: str):
+    """argparse type for --months: 'all' -> None, otherwise a list of 'YYYY-MM' (ArgumentTypeError -> exit code 2)."""
+    value = (value or "all").strip()
+    if value == "all":
+        return None
+    months = [m.strip() for m in value.split(",") if m.strip()]
+    bad = [m for m in months if not _MONTH_RE.match(m)]
+    if bad or not months:
+        raise argparse.ArgumentTypeError(f"invalid --months {value!r}: expected 'all' or YYYY-MM[,YYYY-MM...]")
+    return months
+
+
+def ch_replace_months(
+    table: str, stage: str, result_months: list, scope_months: list, has_input: bool = False
+) -> tuple:
+    """Replace the month partitions of mart `table` from `stage` (already filled with the new rows).
+
+    result_months: 'YYYY-MM' months present in the new rows -> REPLACE PARTITION from stage.
+    scope_months: 'YYYY-MM' months recomputed by this run, or None for 'all' (then the months already in the
+    table). Scope months without rows -> DROP PARTITION, otherwise a row of a vanished link stays behind.
+    Mode 'all' (scope_months is None) with an empty result and no input (has_input False) drops nothing:
+    a transient empty read must not wipe the mart. Explicit scope months are always dropped when empty.
+    Returns (replaced, dropped) as lists of partition ids (YYYYMM).
+    """
+    ym = lambda m: m.replace("-", "")[:6]  # noqa: E731
+    if scope_months is None and not result_months and not has_input:
+        print(f"warn: empty result for scope 'all' in {table}; partitions are not dropped")
+        return [], []
+    replaced = sorted({ym(m) for m in result_months})
+    if scope_months is None:
+        scope = {str(r["ym"]) for r in ch_query_rows(f"SELECT DISTINCT toYYYYMM(month) AS ym FROM scipulse.{table}")}
+    else:
+        scope = {ym(m) for m in scope_months}
+    dropped = sorted(scope - set(replaced))
+    for p in replaced:
+        ch_http_exec(f"ALTER TABLE scipulse.{table} REPLACE PARTITION '{p}' FROM scipulse.{stage}")
+    for p in dropped:
+        ch_http_exec(f"ALTER TABLE scipulse.{table} DROP PARTITION '{p}'")
+    return replaced, dropped

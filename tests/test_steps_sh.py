@@ -143,13 +143,25 @@ def test_missing_step_exits_2(env):
     assert res.stderr.strip()
 
 
-def test_link_entities_without_job_file_is_skipped(env):
-    assert not (Path(env["SCIPULSE_JOBS_DIR"]) / "link_entities.py").exists()
-    res = run_step(env, "link_entities", STUB_OUT="rows_out=7")
+def test_link_entities_calls_spark_submit_without_skip(env):
+    # S4 срез 2 (wave2-s4-spec-part2.md, раздел 5): ветки skip больше нет, джоба вызывается всегда.
+    res = run_step(env, "link_entities", "--months", "2026-11", STUB_OUT="Merged links=5 review=2 deleted=0\\nrows_out=7")
     assert res.returncode == 0, res.stderr
-    assert "skip" in res.stdout
-    assert last_line(res.stdout) == "rows_out=0"
-    assert calls(env) == [], "nothing must be submitted without link_entities.py"
+    assert "skip" not in res.stdout
+    assert last_line(res.stdout) == "rows_out=7"
+    assert "CALL spark-submit" in calls(env)
+    args = stub_args(env)
+    assert any(a.endswith("/link_entities.py") for a in args), args
+    assert args[-2:] == ["--months", "2026-11"], args
+
+
+def test_dq_silver_default_suites_include_silver_links(env):
+    e = {k: v for k, v in env.items() if k != "DQ_SILVER_SUITES"}
+    res = run_step(e, "dq_silver", "--run-id", "r", "--dag-run-id", "d", STUB_OUT="rows_out=1")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(e)
+    i = args.index("--suites")
+    assert args[i + 1] == "silver_papers,silver_code,silver_links", args
 
 
 def test_dq_step_has_jobs_dir_on_pythonpath(env):

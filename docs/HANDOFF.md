@@ -40,6 +40,9 @@
 | P2-I1 | `check_sources:<src>` с `skipped` дублируются при повторе задачи; `GITHUB_TOKEN`, `MINIO_ROOT_PASSWORD`, `HARVESTER_DB_DSN` отдаются и api-server, и dag-processor (нужны только scheduler); Fernet-ключ и JWT-secret по умолчанию публичные (сменить вне dev) | `platform/airflow`, `docker-compose.yml`, coder-2 |
 | Тесты Spark в песочнице | нужны `ICEBERG_JAR`, `PYSPARK_PYTHON` и `PYSPARK_DRIVER_PYTHON` на python из venv, иначе `PYTHON_VERSION_MISMATCH` | среда |
 | Отложено в минимуме | алерты SourceStale, NoNewPapers, CdcDisconnected, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
+| P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
+| P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
+| S4-live | не проверено живьём: GitHub и Zenodo API (`related.identifier`, поле `relation`), Schema Registry, `bronze_to_silver` по новым топикам, запросы к CH и `DROP PARTITION` в gold v1, `groupBitXor(cityHash64(...))` | стенд владельца (H2, H3) |
 | Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
 
 **Не проверено живьём (нужен стенд владельца):** `CatchUp` на настоящей компактной теме, блокировки на реальном Postgres с шестью источниками,

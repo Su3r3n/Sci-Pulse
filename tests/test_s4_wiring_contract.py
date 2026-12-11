@@ -17,8 +17,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_steps_sh_default_dq_silver_suites():
+    # S4 срез 2 (wave2-s4-spec-part2.md, раздел 5): по умолчанию добавлен silver_links.
     text = (ROOT / "platform" / "etl" / "steps.sh").read_text(encoding="utf-8")
-    assert "${DQ_SILVER_SUITES:-silver_papers,silver_code}" in text
+    assert "${DQ_SILVER_SUITES:-silver_papers,silver_code,silver_links}" in text
+
+
+def test_steps_sh_link_entities_has_no_skip_branch():
+    text = (ROOT / "platform" / "etl" / "steps.sh").read_text(encoding="utf-8")
+    start = text.find("step_link_entities() {")
+    assert start >= 0, "step_link_entities is missing"
+    nxt = text.find("\nstep_", start + 1)
+    chunk = text[start: nxt if nxt > 0 else len(text)]
+    assert "skip" not in chunk and "spark_job" in chunk and "link_entities.py" in chunk
 
 
 @pytest.fixture(scope="module")

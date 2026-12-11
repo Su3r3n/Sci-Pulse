@@ -34,15 +34,8 @@ step_harvest() {
 step_bronze_ingest() { spark_job "$JOBS_DIR/bronze_ingest.py" "$@"; }
 step_bronze_to_silver() { spark_job "$JOBS_DIR/bronze_to_silver.py" "$@"; }
 step_enrich_projects() { spark_job "$JOBS_DIR/enrich_projects.py" "$@"; }
-step_link_entities() {
-  if [ ! -f "$JOBS_DIR/link_entities.py" ]; then
-    echo "skip: link_entities.py not present (S4-5)"
-    echo "rows_out=0"
-    return 0
-  fi
-  spark_job "$JOBS_DIR/link_entities.py" "$@"
-}
-step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers,silver_code}" --fail-on error "$@"; }
+step_link_entities() { spark_job "$JOBS_DIR/link_entities.py" "$@"; }
+step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers,silver_code,silver_links}" --fail-on error "$@"; }
 step_gold_trends() { spark_job "$JOBS_DIR/silver_to_gold_trends.py" "$@"; }
 step_gold_impact() { spark_job "$JOBS_DIR/silver_to_gold_impact.py" "$@"; }
 step_dq_gold() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_GOLD_SUITES:-gold_post}" --fail-on error "$@"; }

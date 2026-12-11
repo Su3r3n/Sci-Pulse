@@ -3,6 +3,8 @@
 Suites (ТЗ §8.3):
   silver_papers  error - not-null, uniqueness, date range, DOI pattern, citations >= 0, row count vs the last successful run
   silver_code    error - unique keys, not-null repo_full_name, metrics >= 0 for the code tables
+  silver_links   error - paper_repo_links and _review: confidence range, rule set, FK to silver_papers, name pattern,
+                 unique key, threshold side (>= 0.7 links, < 0.7 review), review_status set (no row-count baseline)
   gold_post      warn  - last closed month has papers, gold sum equals silver count
 
   dq_run.py --suites silver_papers,gold_post --fail-on error|never --run-id ID --dag-run-id ID
@@ -212,6 +214,57 @@ def _silver_code_checks(tables, thresholds, prev_rows, today, since=None):
     return out
 
 
+LINK_TABLES = ("silver_paper_repo_links", "silver_paper_repo_links_review")
+LINK_RULES = ("R1", "R2", "R3")
+REVIEW_STATUSES = ("pending", "accepted", "rejected")
+REPO_NAME_PATTERN = r"^[a-z0-9_.-]+/[a-z0-9_.-]+$"
+
+
+def _silver_links_checks(tables, thresholds, prev_rows, today, since=None):
+    """Link tables, whole-table checks. No row-count baseline: prev_rows is not used by this suite."""
+    papers = tables["silver_papers"]
+    out = []
+    for table in LINK_TABLES:
+        df = tables[table]
+        conf = F.col("confidence")
+        checks = [
+            ("range:confidence[0,1]", df.filter(conf.isNull() | (conf < 0) | (conf > 1)).count(), "out_of_range"),
+            ("in_set:rule", df.filter(~F.coalesce(F.col("rule").isin(*LINK_RULES), F.lit(False))).count(), "bad_rule"),
+            (
+                "fk:paper_key->silver_papers",
+                df.join(papers.select("paper_key").distinct(), "paper_key", "left_anti").count(),
+                "orphans",
+            ),
+            (
+                "pattern:repo_full_name",
+                df.filter(~F.coalesce(F.col("repo_full_name").rlike(REPO_NAME_PATTERN), F.lit(False))).count(),
+                "bad_names",
+            ),
+            (
+                "unique:paper_key,repo_full_name,rule",
+                df.groupBy("paper_key", "repo_full_name", "rule").count().filter(F.col("count") > 1).count(),
+                "duplicated_keys",
+            ),
+        ]
+        if table == "silver_paper_repo_links":
+            checks.append(("range:confidence>=0.7@links", df.filter(~F.coalesce(conf >= 0.7, F.lit(False))).count(), "below"))
+            suffix = f"@{table}"
+        else:
+            checks.append(("range:confidence<0.7@review", df.filter(~F.coalesce(conf < 0.7, F.lit(False))).count(), "above"))
+            checks.append(
+                (
+                    "in_set:review_status",
+                    df.filter(~F.coalesce(F.col("review_status").isin(*REVIEW_STATUSES), F.lit(False))).count(),
+                    "bad_status",
+                )
+            )
+            suffix = f"@{table}"
+        for name, n, label in checks:
+            full = name if "@" in name else f"{name}{suffix}"
+            out.append((full, n == 0, f"{label}={n}"))
+    return out
+
+
 # suite -> (severity, tables it reads, check function)
 SUITES = {
     "silver_papers": ("error", ("silver_papers",), _silver_papers_checks),
@@ -220,6 +273,7 @@ SUITES = {
         ("silver_repos", "silver_releases", "silver_code_events", "silver_software_records"),
         _silver_code_checks,
     ),
+    "silver_links": ("error", (*LINK_TABLES, "silver_papers"), _silver_links_checks),
     "gold_post": ("warn", ("silver_papers", "dm_research_trends"), _gold_post_checks),
 }
 
@@ -279,6 +333,8 @@ def accept_row_count(results: list, approved_by: str) -> list:
 def load_table(spark, name: str) -> DataFrame:
     if name == "silver_papers":
         return spark.table("lake.silver.papers")
+    if name in ("silver_paper_repo_links", "silver_paper_repo_links_review"):
+        return spark.table(f"lake.silver.{name[len('silver_'):]}")
     code_tables = {
         "silver_repos": "repos",
         "silver_releases": "releases",
@@ -371,7 +427,7 @@ def _run(suites: list, args) -> int:
                     tables[name] = load_table(spark, name)
 
         prev, since = {}, None
-        if "silver_papers" in tables:
+        if "silver_papers" in suites:  # baseline belongs to the silver_papers suite only
             baseline = successful_baseline(spark.table("lake.ops.dq_results"), "silver_papers")
             if baseline is not None:
                 since, prev["silver_papers"] = baseline[0], baseline[1]
