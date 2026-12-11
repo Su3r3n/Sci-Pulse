@@ -35,9 +35,38 @@ def resolve_paper_keys(norm: DataFrame) -> DataFrame:
     )
 
 
-def dedup_batch(norm: DataFrame) -> DataFrame:
-    """`norm` has one row per source record; returns one row per paper_key."""
-    norm = resolve_paper_keys(norm)
+def attach_silver_keys(norm: DataFrame, silver: DataFrame) -> DataFrame:
+    """paper_key = ключ silver по paper_key, иначе min ключ по doi, иначе min ключ по arxiv_id, иначе свой.
+
+    `silver` — столбцы paper_key, doi, arxiv_id. Если в silver уже есть дубли одной статьи, берётся min,
+    поэтому MERGE ... ON t.paper_key = s.paper_key совпадает ровно с одной строкой (без OR).
+    """
+    by_key = silver.select(F.col("paper_key").alias("_sk")).distinct()
+    by_doi = (
+        silver.filter(F.col("doi").isNotNull())
+        .groupBy(F.col("doi").alias("_sdoi")).agg(F.min("paper_key").alias("_kdoi"))
+    )
+    by_arxiv = (
+        silver.filter(F.col("arxiv_id").isNotNull())
+        .groupBy(F.col("arxiv_id").alias("_sarx")).agg(F.min("paper_key").alias("_karx"))
+    )
+    joined = (
+        norm.join(by_key, F.col("paper_key") == F.col("_sk"), "left")
+        .join(by_doi, F.col("doi_clean") == F.col("_sdoi"), "left")
+        .join(by_arxiv, F.col("arxiv_clean") == F.col("_sarx"), "left")
+    )
+    return joined.withColumn(
+        "paper_key", F.coalesce(F.col("_sk"), F.col("_kdoi"), F.col("_karx"), F.col("paper_key"))
+    ).drop("_sk", "_sdoi", "_kdoi", "_sarx", "_karx")
+
+
+def dedup_batch(norm: DataFrame, resolve_keys: bool = True) -> DataFrame:
+    """`norm` has one row per source record; returns one row per paper_key.
+
+    resolve_keys=False: paper_key уже посчитан (resolve_paper_keys + attach_silver_keys), заново не пересчитывается.
+    """
+    if resolve_keys:
+        norm = resolve_paper_keys(norm)
     # The same source can deliver the same paper more than once in a batch (replayed fixtures, arXiv
     # v1/v2, an inclusive from_publication_date cursor): keep the latest record per (paper, source),
     # otherwise building the source_ids map fails with DUPLICATED_MAP_KEY.

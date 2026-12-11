@@ -42,7 +42,7 @@ step_link_entities() {
   fi
   spark_job "$JOBS_DIR/link_entities.py" "$@"
 }
-step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers}" --fail-on error "$@"; }
+step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers,silver_code}" --fail-on error "$@"; }
 step_gold_trends() { spark_job "$JOBS_DIR/silver_to_gold_trends.py" "$@"; }
 step_gold_impact() { spark_job "$JOBS_DIR/silver_to_gold_impact.py" "$@"; }
 step_dq_gold() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_GOLD_SUITES:-gold_post}" --fail-on error "$@"; }

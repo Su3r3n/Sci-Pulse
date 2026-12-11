@@ -2,6 +2,7 @@
 
 Suites (ТЗ §8.3):
   silver_papers  error - not-null, uniqueness, date range, DOI pattern, citations >= 0, row count vs the last successful run
+  silver_code    error - unique keys, not-null repo_full_name, metrics >= 0 for the code tables
   gold_post      warn  - last closed month has papers, gold sum equals silver count
 
   dq_run.py --suites silver_papers,gold_post --fail-on error|never --run-id ID --dag-run-id ID
@@ -185,9 +186,40 @@ def _gold_post_checks(tables, thresholds, prev_rows, today, since=None):
     ]
 
 
+def _silver_code_checks(tables, thresholds, prev_rows, today, since=None):
+    """Code tables: uniqueness of keys, not-null repo name, non-negative metrics. No row-count check."""
+    repos, releases = tables["silver_repos"], tables["silver_releases"]
+    events, software = tables["silver_code_events"], tables["silver_software_records"]
+    out = []
+
+    def dups(df, *cols):
+        return df.groupBy(*cols).count().filter(F.col("count") > 1).count()
+
+    for name, df, cols in (
+        ("unique:repo_full_name,snapshot_date", repos, ("repo_full_name", "snapshot_date")),
+        ("unique:repo_full_name,tag", releases, ("repo_full_name", "tag")),
+        ("unique:event_id", events, ("event_id",)),
+        ("unique:record_doi", software, ("record_doi",)),
+    ):
+        n = dups(df, *cols)
+        out.append((name, n == 0, f"duplicated_keys={n}"))
+    for table, df in (("silver_repos", repos), ("silver_releases", releases)):
+        nulls = df.filter(F.col("repo_full_name").isNull()).count()
+        out.append((f"not_null:repo_full_name@{table}", nulls == 0, f"nulls={nulls}"))
+    for col in ("stars", "forks", "open_issues"):
+        negative = repos.filter(F.col(col) < 0).count()
+        out.append((f"range:{col}>=0", negative == 0, f"negative={negative}"))
+    return out
+
+
 # suite -> (severity, tables it reads, check function)
 SUITES = {
     "silver_papers": ("error", ("silver_papers",), _silver_papers_checks),
+    "silver_code": (
+        "error",
+        ("silver_repos", "silver_releases", "silver_code_events", "silver_software_records"),
+        _silver_code_checks,
+    ),
     "gold_post": ("warn", ("silver_papers", "dm_research_trends"), _gold_post_checks),
 }
 
@@ -247,6 +279,14 @@ def accept_row_count(results: list, approved_by: str) -> list:
 def load_table(spark, name: str) -> DataFrame:
     if name == "silver_papers":
         return spark.table("lake.silver.papers")
+    code_tables = {
+        "silver_repos": "repos",
+        "silver_releases": "releases",
+        "silver_code_events": "code_events",
+        "silver_software_records": "software_records",
+    }
+    if name in code_tables:
+        return spark.table(f"lake.silver.{code_tables[name]}")
     if name == "dm_research_trends":
         return spark.read.jdbc(url=ch_jdbc_url(), table="dm_research_trends", properties=ch_jdbc_props()).select(
             "month", "papers"

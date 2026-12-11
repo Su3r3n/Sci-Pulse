@@ -42,6 +42,13 @@ type RawRecord struct {
 	Cursor     string    // candidate cursor value after this record is confirmed
 	ParseError error     // non-nil when a single record failed to parse (goes to DLQ)
 
+	// Kind is the record type within a source: "repo" or "release" for github, "record" for zenodo;
+	// empty for papers.
+	Kind string
+	// FetchReason is the DLQ code of a failed fetch of one record (for example "http_404").
+	// It is set together with ParseError.
+	FetchReason string
+
 	// Err, when non-nil, is terminal: the source stopped early (HTTP error, exhausted
 	// retries, broken pagination). The runner fails the job, keeps the cursor where
 	// the last acknowledged batch left it and never treats the pass as complete.

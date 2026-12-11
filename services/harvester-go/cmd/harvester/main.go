@@ -69,6 +69,15 @@ type appConfig struct {
 	InspirePageSize        int           `env:"INSPIRE_PAGE_SIZE" default:"100"`
 	InspirePoliteDelay     time.Duration `env:"INSPIRE_POLITE_DELAY" default:"1s"` // never below 1s
 	InspireInitialLookback time.Duration `env:"INSPIRE_INITIAL_LOOKBACK" default:"168h"`
+
+	GitHubBaseURL     string  `env:"GITHUB_BASE_URL" default:"https://api.github.com"`
+	GitHubToken       string  `env:"GITHUB_TOKEN"`
+	GitHubRateLimit   float64 `env:"GITHUB_RATE_LIMIT" default:"1"`
+	GitHubDailyBudget int     `env:"GITHUB_DAILY_BUDGET" default:"0"` // 0: no cap
+
+	ZenodoBaseURL     string        `env:"ZENODO_BASE_URL" default:"https://zenodo.org/api"`
+	ZenodoPageSize    int           `env:"ZENODO_PAGE_SIZE" default:"100"`
+	ZenodoPoliteDelay time.Duration `env:"ZENODO_POLITE_DELAY" default:"1s"` // never below 1s
 }
 
 func main() {
@@ -211,7 +220,7 @@ func run(args []string) error {
 	}
 	budgetTracker := ratelimit.NewBudgetTracker(store)
 
-	sources, err := buildSources(enabledNames, cfg, sourceCache, budgetTracker, m, logger, *offline)
+	sources, err := buildSources(enabledNames, cfg, sourceCache, budgetTracker, m, logger, *offline, store)
 	if err != nil {
 		return err
 	}
@@ -411,7 +420,12 @@ func buildSources(
 	m *metrics.Metrics,
 	logger *slog.Logger,
 	offline bool,
+	etagStores ...source.ETagStore, // optional: the HTTP ETag store of the github source
 ) ([]source.Source, error) {
+	var etags source.ETagStore
+	if len(etagStores) > 0 {
+		etags = etagStores[0]
+	}
 	var out []source.Source
 	for _, name := range names {
 		switch name {
@@ -455,6 +469,34 @@ func buildSources(
 				Cache:           diskCache,
 				Metrics:         m,
 				Logger:          logger,
+			}))
+		case "github":
+			var dailyBudget *int
+			if cfg.GitHubDailyBudget > 0 {
+				b := cfg.GitHubDailyBudget
+				dailyBudget = &b
+			}
+			out = append(out, source.NewGitHubSource(source.GitHubConfig{
+				BaseURL:     cfg.GitHubBaseURL,
+				Token:       cfg.GitHubToken,
+				Offline:     offline,
+				Cache:       diskCache,
+				ETags:       etags,
+				Limiter:     ratelimit.NewTokenBucket(cfg.GitHubRateLimit, 5),
+				Budget:      budget,
+				DailyBudget: dailyBudget,
+				Metrics:     m,
+				Logger:      logger,
+			}))
+		case "zenodo":
+			out = append(out, source.NewZenodoSource(source.ZenodoConfig{
+				BaseURL:     cfg.ZenodoBaseURL,
+				PageSize:    cfg.ZenodoPageSize,
+				PoliteDelay: cfg.ZenodoPoliteDelay,
+				Offline:     offline,
+				Cache:       diskCache,
+				Metrics:     m,
+				Logger:      logger,
 			}))
 		default:
 			return nil, fmt.Errorf("unsupported source %q", name)

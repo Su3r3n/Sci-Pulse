@@ -1,0 +1,638 @@
+// Tester probes for C4 (GitHub) and C5 (Zenodo) sources, written BEFORE the implementation from
+// docs/plans/wave2-s4-spec-part1.md, section 1 ("source/github.go", "source/zenodo.go") and section 4.
+//
+// The file is NOT compiled as part of the tests/ module (the .tmpl extension keeps it out).
+// tests/test_harvester_code_probes.py injects it into internal/source with `go test -overlay`,
+// so nothing is written into coder-1's zone.
+//
+// Assumed API (spec gives GitHubConfig field names; ZenodoConfig is assumed to mirror InspireConfig):
+//
+//	NewGitHubSource(GitHubConfig{BaseURL, Token, Offline, Cache, ETags, Limiter, Budget, DailyBudget, Metrics, Logger, Now}) *GitHubSource
+//	NewZenodoSource(ZenodoConfig{BaseURL, Offline, Cache, Metrics, ...}) *ZenodoSource
+//	ETag/cache key = full request URL: {base}/repos/{full} and {base}/repos/{full}/releases?per_page=100.
+package source
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/ratelimit"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
+)
+
+const tpRepoBody = `{"id":1,"name":"r","full_name":"o/r","stargazers_count":10,"forks_count":2,"open_issues_count":3,` +
+	`"archived":false,"pushed_at":"2026-12-01T10:00:00Z"}`
+
+const tpReleasesBody = `[{"url":"%s/repos/o/r/releases/1","tag_name":"v1","name":"One","draft":false,"prerelease":false,` +
+	`"published_at":"2026-11-01T00:00:00Z"}]`
+
+var tpFixtureRoot = filepath.Join("..", "..", "..", "..", "data", "cache")
+
+type tpEnv struct {
+	reg     *prometheus.Registry
+	m       *metrics.Metrics
+	etags   *state.MemoryStore
+	cache   *cache.DiskCache
+	budget  *ratelimit.BudgetTracker
+	daily   int
+	limiter *ratelimit.TokenBucket
+}
+
+func newTPEnv(t *testing.T) *tpEnv {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	return &tpEnv{
+		reg:     reg,
+		m:       metrics.New(reg),
+		etags:   state.NewMemoryStore(),
+		cache:   cache.NewDiskCache(t.TempDir()),
+		budget:  ratelimit.NewBudgetTracker(nil),
+		daily:   100,
+		limiter: ratelimit.NewTokenBucket(1000, 1000),
+	}
+}
+
+func (e *tpEnv) github(baseURL string, now time.Time, token string) *GitHubSource {
+	daily := e.daily
+	return NewGitHubSource(GitHubConfig{
+		BaseURL:     baseURL,
+		Token:       token,
+		Cache:       e.cache,
+		ETags:       e.etags,
+		Limiter:     e.limiter,
+		Budget:      e.budget,
+		DailyBudget: &daily,
+		Metrics:     e.m,
+		Now:         func() time.Time { return now },
+	})
+}
+
+// counterValue reads a counter from the registry by name and label set (no testutil dependency).
+func tpCounter(t *testing.T, reg *prometheus.Registry, name string, labels map[string]string) float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+	next:
+		for _, m := range mf.GetMetric() {
+			got := map[string]string{}
+			for _, lp := range m.GetLabel() {
+				got[lp.GetName()] = lp.GetValue()
+			}
+			for k, v := range labels {
+				if got[k] != v {
+					continue next
+				}
+			}
+			return m.GetCounter().GetValue()
+		}
+	}
+	return 0
+}
+
+func tpFetch(t *testing.T, src Source, job Job) []RawRecord {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	ch, err := src.Fetch(ctx, job)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	var out []RawRecord
+	for r := range ch {
+		out = append(out, r)
+	}
+	return out
+}
+
+func tpRemaining(t *testing.T, b *ratelimit.BudgetTracker) int {
+	t.Helper()
+	rem, _, err := b.Check(context.Background(), "github")
+	if err != nil {
+		t.Fatalf("budget check: %v", err)
+	}
+	return rem
+}
+
+// ---------------- GitHub ----------------
+
+func TestProbeGitHubNameAndUnorderedCursor(t *testing.T) {
+	src := newTPEnv(t).github("http://127.0.0.1:1", time.Now(), "")
+	if src.Name() != "github" {
+		t.Fatalf("Name()=%q, want github", src.Name())
+	}
+	if IsOrdered(src) {
+		t.Fatalf("github must not be an ordered source")
+	}
+}
+
+func TestProbeGitHubHeadersAndRecords(t *testing.T) {
+	var mu sync.Mutex
+	hdrs := map[string]http.Header{}
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hdrs[r.URL.Path] = r.Header.Clone()
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/repos/o/r":
+			_, _ = w.Write([]byte(tpRepoBody))
+		case "/repos/o/r/releases":
+			if r.URL.Query().Get("per_page") != "100" {
+				t.Errorf("releases per_page=%q, want 100", r.URL.Query().Get("per_page"))
+			}
+			_, _ = w.Write([]byte(fmt.Sprintf(tpReleasesBody, srvURL)))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+	now := time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC)
+	recs := tpFetch(t, newTPEnv(t).github(srv.URL, now, "tok-123"), Job{Repos: []string{"o/r"}})
+
+	for _, p := range []string{"/repos/o/r", "/repos/o/r/releases"} {
+		h, ok := hdrs[p]
+		if !ok {
+			t.Fatalf("no request to %s", p)
+		}
+		if h.Get("Accept") != "application/vnd.github+json" || h.Get("X-GitHub-Api-Version") != "2022-11-28" ||
+			h.Get("User-Agent") != "scipulse-harvester" || h.Get("Authorization") != "Bearer tok-123" {
+			t.Fatalf("%s: wrong headers %v", p, h)
+		}
+	}
+	var repos, releases int
+	for _, r := range recs {
+		if r.Err != nil || r.ParseError != nil || r.FetchReason != "" {
+			t.Fatalf("unexpected error record %+v", r)
+		}
+		if r.Source != "github" {
+			t.Fatalf("Source=%q", r.Source)
+		}
+		if r.Cursor != now.Format(time.RFC3339) || !r.Fetched.Equal(now) {
+			t.Fatalf("Cursor=%q Fetched=%v, want RFC3339 of now", r.Cursor, r.Fetched)
+		}
+		switch r.Kind {
+		case "repo":
+			repos++
+			if !strings.Contains(string(r.Body), `"full_name":"o/r"`) {
+				t.Fatalf("repo body is not the response as is: %s", r.Body)
+			}
+		case "release":
+			releases++
+			if strings.HasPrefix(strings.TrimSpace(string(r.Body)), "[") || !strings.Contains(string(r.Body), `"tag_name":"v1"`) {
+				t.Fatalf("release body must be one array element: %s", r.Body)
+			}
+		default:
+			t.Fatalf("unexpected Kind %q", r.Kind)
+		}
+	}
+	if repos != 1 || releases != 1 {
+		t.Fatalf("repos=%d releases=%d, want 1/1 (%+v)", repos, releases, recs)
+	}
+}
+
+func TestProbeGitHubNoTokenNoAuthorizationHeader(t *testing.T) {
+	var auth atomic.Value
+	auth.Store("unset")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/o/r" {
+			auth.Store(r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(tpRepoBody))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	recs := tpFetch(t, newTPEnv(t).github(srv.URL, time.Now().UTC(), ""), Job{Repos: []string{"o/r"}})
+	if got := auth.Load().(string); got != "" {
+		t.Fatalf("Authorization sent without token: %q", got)
+	}
+	for _, r := range recs {
+		if r.Err != nil {
+			t.Fatalf("no token must not stop the harvest: %v", r.Err)
+		}
+	}
+}
+
+func TestProbeGitHubETag200Then304(t *testing.T) {
+	var mu sync.Mutex
+	var inm []string // If-None-Match seen on /repos/o/r, in order
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r":
+			mu.Lock()
+			inm = append(inm, r.Header.Get("If-None-Match"))
+			mu.Unlock()
+			if r.Header.Get("If-None-Match") == `"abc"` {
+				w.Header().Set("X-RateLimit-Remaining", "4998")
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"abc"`)
+			w.Header().Set("X-RateLimit-Remaining", "4999")
+			_, _ = w.Write([]byte(tpRepoBody))
+		case "/repos/o/r/releases":
+			if r.Header.Get("If-None-Match") == `"rel"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"rel"`)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	env := newTPEnv(t)
+	repoURL := srv.URL + "/repos/o/r"
+
+	// Run 1: 200 saves the ETag and spends the budget.
+	t1 := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	recs1 := tpFetch(t, env.github(srv.URL, t1, ""), Job{Repos: []string{"o/r"}})
+	e, ok, err := env.etags.GetETag(context.Background(), repoURL)
+	if err != nil || !ok || e.ETag != `"abc"` || e.LastStatus != 200 {
+		t.Fatalf("after 200: etag entry=%+v ok=%v err=%v, want ETag \"abc\" status 200 for %s", e, ok, err, repoURL)
+	}
+	rem1 := tpRemaining(t, env.budget)
+	if rem1 != env.daily-2 {
+		t.Fatalf("after two 200 responses budget remaining=%d, want %d", rem1, env.daily-2)
+	}
+	var body1 []byte
+	for _, r := range recs1 {
+		if r.Kind == "repo" {
+			body1 = r.Body
+		}
+	}
+	if body1 == nil {
+		t.Fatalf("run 1 emitted no repo record: %+v", recs1)
+	}
+
+	// Run 2: If-None-Match is sent, 304 leaves the budget alone, the body is re-emitted from cache.
+	t2 := t1.Add(24 * time.Hour)
+	recs2 := tpFetch(t, env.github(srv.URL, t2, ""), Job{Repos: []string{"o/r"}})
+	mu.Lock()
+	seen := append([]string(nil), inm...)
+	mu.Unlock()
+	if len(seen) != 2 || seen[0] != "" || seen[1] != `"abc"` {
+		t.Fatalf("If-None-Match sequence=%q, want [\"\" \"abc\"]", seen)
+	}
+	if rem2 := tpRemaining(t, env.budget); rem2 != rem1 {
+		t.Fatalf("304 changed budget: %d -> %d", rem1, rem2)
+	}
+	if got := tpCounter(t, env.reg, "harvester_http_requests_total", map[string]string{"source": "github", "code": "304"}); got < 1 {
+		t.Fatalf("harvester_http_requests_total{source=github,code=304}=%v, want >=1", got)
+	}
+	e, _, _ = env.etags.GetETag(context.Background(), repoURL)
+	if e.LastStatus != 304 || !e.FetchedAt.Equal(t2) {
+		t.Fatalf("after 304: etag entry=%+v, want status 304 fetched_at %v", e, t2)
+	}
+	var repo2 *RawRecord
+	for i := range recs2 {
+		if recs2[i].Err != nil {
+			t.Fatalf("run 2 failed: %v", recs2[i].Err)
+		}
+		if recs2[i].Kind == "repo" {
+			repo2 = &recs2[i]
+		}
+	}
+	if repo2 == nil {
+		t.Fatalf("304 must re-emit the cached repo record: %+v", recs2)
+	}
+	if string(repo2.Body) != string(body1) || !repo2.Fetched.Equal(t2) || repo2.ParseError != nil {
+		t.Fatalf("304 record: body=%s fetched=%v; want cached body and Fetched=%v", repo2.Body, repo2.Fetched, t2)
+	}
+}
+
+func TestProbeGitHubNoIfNoneMatchWithoutCachedBody(t *testing.T) {
+	var got atomic.Value
+	got.Store("unset")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/o/r" {
+			got.Store(r.Header.Get("If-None-Match"))
+			w.Header().Set("ETag", `"new"`)
+			_, _ = w.Write([]byte(tpRepoBody))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	env := newTPEnv(t)
+	// ETag known in http_etags, but the live cache is empty.
+	if err := env.etags.SaveETag(context.Background(), state.ETagEntry{URL: srv.URL + "/repos/o/r", ETag: `"old"`, LastStatus: 200, FetchedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	recs := tpFetch(t, env.github(srv.URL, time.Now().UTC(), ""), Job{Repos: []string{"o/r"}})
+	if v := got.Load().(string); v != "" {
+		t.Fatalf("If-None-Match=%q sent without a cached body", v)
+	}
+	var repo int
+	for _, r := range recs {
+		if r.Kind == "repo" && r.ParseError == nil && r.Err == nil {
+			repo++
+		}
+	}
+	if repo != 1 {
+		t.Fatalf("want one repo record, got %+v", recs)
+	}
+}
+
+func TestProbeGitHub404GoesToDLQAndSkipsReleases(t *testing.T) {
+	var relMissing atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}`))
+		case "/repos/o/missing/releases":
+			relMissing.Add(1)
+			_, _ = w.Write([]byte(`[]`))
+		case "/repos/o/r":
+			_, _ = w.Write([]byte(tpRepoBody))
+		case "/repos/o/r/releases":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	env := newTPEnv(t)
+	recs := tpFetch(t, env.github(srv.URL, time.Now().UTC(), ""), Job{Repos: []string{"o/missing", "o/r"}})
+	if relMissing.Load() != 0 {
+		t.Fatalf("releases requested for a 404 repository")
+	}
+	var dlq, ok int
+	for _, r := range recs {
+		switch {
+		case r.Err != nil:
+			t.Fatalf("404 must not stop the job: %v", r.Err)
+		case r.FetchReason == "http_404":
+			dlq++
+			if r.ID != "o/missing" || r.Kind != "repo" || r.ParseError == nil {
+				t.Fatalf("404 record=%+v, want ID o/missing Kind repo with ParseError", r)
+			}
+		case r.Kind == "repo":
+			ok++
+		}
+	}
+	if dlq != 1 || ok != 1 {
+		t.Fatalf("dlq=%d ok=%d, want 1/1 (%+v)", dlq, ok, recs)
+	}
+	if rem := tpRemaining(t, env.budget); rem != env.daily-3 {
+		t.Fatalf("404 must spend budget: remaining=%d, want %d", rem, env.daily-3)
+	}
+	if got := tpCounter(t, env.reg, "harvester_http_requests_total", map[string]string{"source": "github", "code": "404"}); got != 1 {
+		t.Fatalf("http_requests{code=404}=%v, want 1", got)
+	}
+}
+
+func TestProbeGitHub403RateLimitIsTerminal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}))
+	defer srv.Close()
+	recs := tpFetch(t, newTPEnv(t).github(srv.URL, time.Now().UTC(), ""), Job{Repos: []string{"o/r", "o/s"}})
+	if len(recs) == 0 || recs[len(recs)-1].Err == nil {
+		t.Fatalf("403 with X-RateLimit-Remaining: 0 must end with Err, got %+v", recs)
+	}
+	for _, r := range recs[:len(recs)-1] {
+		if r.Err != nil {
+			t.Fatalf("only one terminal Err allowed: %+v", recs)
+		}
+	}
+}
+
+func TestProbeGitHub429RetryThenSuccess(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/o/r" && n.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if r.URL.Path == "/repos/o/r" {
+			_, _ = w.Write([]byte(tpRepoBody))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+	recs := tpFetch(t, newTPEnv(t).github(srv.URL, time.Now().UTC(), ""), Job{Repos: []string{"o/r"}})
+	var repo int
+	for _, r := range recs {
+		if r.Err != nil {
+			t.Fatalf("429 then 200 must succeed: %v", r.Err)
+		}
+		if r.Kind == "repo" {
+			repo++
+		}
+	}
+	if repo != 1 || n.Load() != 2 {
+		t.Fatalf("repo=%d requests=%d, want 1 record after 2 requests", repo, n.Load())
+	}
+}
+
+func TestProbeGitHubEmptyReposOnlineMakesNoRequests(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	recs := tpFetch(t, newTPEnv(t).github(srv.URL, time.Now().UTC(), ""), Job{})
+	if n.Load() != 0 || len(recs) != 0 {
+		t.Fatalf("empty Repos online: requests=%d records=%+v, want 0/none", n.Load(), recs)
+	}
+}
+
+func TestProbeGitHubOfflineFixtures(t *testing.T) {
+	src := NewGitHubSource(GitHubConfig{Offline: true, Cache: cache.NewDiskCache(tpFixtureRoot), Metrics: metrics.New(prometheus.NewRegistry())})
+	recs := tpFetch(t, src, Job{})
+	var repo, rel, notFound, parse int
+	for _, r := range recs {
+		switch {
+		case r.Err != nil:
+			t.Fatalf("offline must not produce Err: %v", r.Err)
+		case r.FetchReason == "http_404":
+			notFound++
+			if r.ID != "" {
+				t.Fatalf("offline 404 must have empty ID, got %q", r.ID)
+			}
+		case r.ParseError != nil:
+			parse++
+		case r.Kind == "repo":
+			repo++
+		case r.Kind == "release":
+			rel++
+		}
+	}
+	// data/cache/github: 01 repo, 02 three releases (one draft), 03 Not Found, 04 corrupt.
+	if repo != 1 || rel != 3 || notFound != 1 || parse != 1 {
+		t.Fatalf("offline: repo=%d release=%d 404=%d parse=%d, want 1/3/1/1", repo, rel, notFound, parse)
+	}
+}
+
+// ---------------- Zenodo ----------------
+
+const tpZenodoHit = `{"id":%d,"doi":"10.5281/zenodo.%d","conceptdoi":"10.5281/zenodo.1","updated":"2026-12-0%dT10:00:00.000000+00:00",` +
+	`"metadata":{"title":"T","publication_date":"2026-12-01","version":"1.0","related_identifiers":[]}}`
+
+func tpZenodoPage(next string, ids ...int) string {
+	hits := make([]string, 0, len(ids))
+	for _, id := range ids {
+		hits = append(hits, fmt.Sprintf(tpZenodoHit, id, id, id%9+1))
+	}
+	links := `{"self":"x"}`
+	if next != "" {
+		links = fmt.Sprintf(`{"self":"x","next":%q}`, next)
+	}
+	return fmt.Sprintf(`{"hits":{"hits":[%s],"total":%d},"links":%s}`, strings.Join(hits, ","), len(ids), links)
+}
+
+func TestProbeZenodoQueryPaginationAndRecords(t *testing.T) {
+	var mu sync.Mutex
+	var queries []string
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/records" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		queries = append(queries, r.URL.RawQuery)
+		mu.Unlock()
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(tpZenodoPage("", 3)))
+			return
+		}
+		q := r.URL.Query()
+		if q.Get("q") != `related.identifier:"https://github.com/o/r"` || q.Get("size") != "100" || q.Get("sort") != "mostrecent" {
+			t.Errorf("first page query=%v", q)
+		}
+		_, _ = w.Write([]byte(tpZenodoPage(srvURL+"/records?page=2&size=100", 1, 2)))
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	if src.Name() != "zenodo" {
+		t.Fatalf("Name()=%q", src.Name())
+	}
+	recs := tpFetch(t, src, Job{Repos: []string{"o/r"}})
+	if len(recs) != 3 {
+		t.Fatalf("want 3 records over 2 pages, got %+v", recs)
+	}
+	for _, r := range recs {
+		if r.Err != nil || r.ParseError != nil {
+			t.Fatalf("unexpected error record %+v", r)
+		}
+		if r.Source != "zenodo" || r.Kind != "record" || !strings.HasPrefix(r.ID, "10.5281/zenodo.") {
+			t.Fatalf("record=%+v, want Source zenodo Kind record ID=doi", r)
+		}
+		if !strings.HasPrefix(r.Cursor, "2026-12-0") || !strings.Contains(string(r.Body), `"doi":"`+r.ID+`"`) {
+			t.Fatalf("Cursor must be hit.updated and Body one hit: cursor=%q body=%s", r.Cursor, r.Body)
+		}
+	}
+	if len(queries) != 2 {
+		t.Fatalf("want 2 requests (links.next), got %q", queries)
+	}
+}
+
+func TestProbeZenodoSinceAddsUpdatedRange(t *testing.T) {
+	var q atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q.Store(r.URL.Query().Get("q"))
+		_, _ = w.Write([]byte(tpZenodoPage("")))
+	}))
+	defer srv.Close()
+	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	_ = tpFetch(t, src, Job{Repos: []string{"o/r"}, Since: "2026-12-01T00:00:00Z"})
+	want := `related.identifier:"https://github.com/o/r" AND updated:[2026-12-01T00:00:00Z TO *]`
+	if got, _ := q.Load().(string); got != want {
+		t.Fatalf("q=%q, want %q", got, want)
+	}
+}
+
+func TestProbeZenodoEmptyReposOnlineMakesNoRequests(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		_, _ = w.Write([]byte(tpZenodoPage("")))
+	}))
+	defer srv.Close()
+	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	recs := tpFetch(t, src, Job{})
+	if n.Load() != 0 || len(recs) != 0 {
+		t.Fatalf("empty Repos online: requests=%d records=%+v", n.Load(), recs)
+	}
+}
+
+func TestProbeZenodo429RetryThenSuccess(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(tpZenodoPage("", 5)))
+	}))
+	defer srv.Close()
+	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	recs := tpFetch(t, src, Job{Repos: []string{"o/r"}})
+	if len(recs) != 1 || recs[0].Err != nil {
+		t.Fatalf("429 then 200: want 1 record, got %+v", recs)
+	}
+}
+
+func TestProbeZenodo500IsTerminal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
+	recs := tpFetch(t, src, Job{Repos: []string{"o/r"}})
+	if len(recs) == 0 || recs[len(recs)-1].Err == nil {
+		t.Fatalf("500 must end with Err, got %+v", recs)
+	}
+}
+
+func TestProbeZenodoOfflineFixtures(t *testing.T) {
+	src := NewZenodoSource(ZenodoConfig{Offline: true, Cache: cache.NewDiskCache(tpFixtureRoot), Metrics: metrics.New(prometheus.NewRegistry())})
+	recs := tpFetch(t, src, Job{})
+	var ok, parse int
+	for _, r := range recs {
+		switch {
+		case r.Err != nil:
+			t.Fatalf("offline must not produce Err: %v", r.Err)
+		case r.ParseError != nil:
+			parse++
+		default:
+			ok++
+			if r.Kind != "record" {
+				t.Fatalf("Kind=%q", r.Kind)
+			}
+		}
+	}
+	// data/cache/zenodo: 01 three hits, 02 two invalid hits (mapping errors, not parse errors), 03 corrupt page.
+	if ok != 5 || parse != 1 {
+		t.Fatalf("offline zenodo: ok=%d parse=%d, want 5/1", ok, parse)
+	}
+}

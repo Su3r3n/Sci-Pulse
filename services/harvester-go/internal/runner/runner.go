@@ -411,7 +411,7 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		r.metrics.IncFetched(src.Name())
 		now := r.cfg.Now()
 		res := pipeline.Process(rec, now)
-		if res.Paper != nil {
+		if res.Paper != nil || res.Record != nil {
 			r.metrics.IncValid(src.Name())
 		} else if res.DLQ != nil {
 			r.metrics.IncDLQ(src.Name(), res.DLQ.Reason)

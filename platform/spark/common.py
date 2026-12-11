@@ -100,6 +100,63 @@ def ensure_tables(spark: SparkSession) -> None:
 
     spark.sql(
         """
+        CREATE TABLE IF NOT EXISTS lake.silver.repos (
+          repo_full_name string,
+          project_slug   string,
+          stars          int,
+          forks          int,
+          open_issues    int,
+          archived       boolean,
+          pushed_at      timestamp,
+          snapshot_date  date
+        ) USING iceberg
+        PARTITIONED BY (months(snapshot_date))
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.releases (
+          repo_full_name string,
+          tag            string,
+          name           string,
+          published_at   timestamp,
+          prerelease     boolean,
+          fetched_at     timestamp
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.code_events (
+          event_id       string,
+          type           string,
+          repo_full_name string,
+          actor_login    string,
+          created_at     timestamp,
+          replayed_at    timestamp
+        ) USING iceberg
+        PARTITIONED BY (days(created_at))
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.software_records (
+          record_doi          string,
+          concept_doi         string,
+          version             string,
+          title               string,
+          published_at        timestamp,
+          related_identifiers array<struct<relation: string, scheme: string, identifier: string>>,
+          repo_full_name      string
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
         CREATE TABLE IF NOT EXISTS lake.ops.job_watermarks (
           job          string,
           source_table string,

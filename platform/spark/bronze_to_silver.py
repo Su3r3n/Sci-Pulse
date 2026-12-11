@@ -1,12 +1,13 @@
-"""Incremental Spark job: Iceberg lake.bronze.raw_events -> lake.silver.papers."""
+"""Incremental Spark job: Iceberg lake.bronze.raw_events -> lake.silver.{papers,repos,releases,code_events,software_records}."""
 
-import json
 import os
 from pathlib import Path
 from pyspark.sql import Window, functions as F
-from pyspark.sql.avro.functions import from_avro
-from paper_merge import dedup_batch
+from avro_router import AvroSkipRatioExceeded, decode_records, sr_resolver
+from code_silver import merge_code_events, merge_releases, merge_repos, merge_software
+from paper_merge import attach_silver_keys, dedup_batch, resolve_paper_keys
 from common import (
+    ch_query_rows,
     ensure_tables,
     get_latest_snapshot_id,
     get_spark,
@@ -14,115 +15,27 @@ from common import (
     set_watermark,
 )
 
-PAPER_V1_SCHEMA_FALLBACK = {
-    "type": "record",
-    "name": "Paper",
-    "namespace": "org.scipulse.v1",
-    "fields": [
-        {
-            "name": "source",
-            "type": {"type": "enum", "name": "Source", "symbols": ["openalex", "arxiv", "inspire"]},
-        },
-        {"name": "source_id", "type": "string"},
-        {"name": "doi", "type": ["null", "string"], "default": None},
-        {"name": "arxiv_id", "type": ["null", "string"], "default": None},
-        {"name": "title", "type": "string"},
-        {"name": "abstract", "type": ["null", "string"], "default": None},
-        {"name": "comments", "type": ["null", "string"], "default": None},
-        {"name": "journal_ref", "type": ["null", "string"], "default": None},
-        {
-            "name": "authors",
-            "type": {
-                "type": "array",
-                "items": {
-                    "type": "record",
-                    "name": "Author",
-                    "fields": [
-                        {"name": "name", "type": "string"},
-                        {"name": "orcid", "type": ["null", "string"], "default": None},
-                        {"name": "affiliations", "type": {"type": "array", "items": "string"}, "default": []},
-                    ],
-                },
-            },
-        },
-        {"name": "topics", "type": {"type": "array", "items": "string"}, "default": []},
-        {"name": "published_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-        {"name": "updated_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-        {"name": "cited_by_count", "type": ["null", "int"], "default": None},
-        {
-            "name": "links",
-            "type": {
-                "type": "array",
-                "items": {
-                    "type": "record",
-                    "name": "Link",
-                    "fields": [
-                        {"name": "url", "type": "string"},
-                        {"name": "kind", "type": "string"},
-                    ],
-                },
-            },
-            "default": [],
-        },
-        {"name": "ingested_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-    ],
+ROUTES = {
+    "org.scipulse.v1.Paper": ("papers", None),
+    "org.scipulse.v1.RepoSnapshot": ("repos", "raw.code.github"),
+    "org.scipulse.v1.Release": ("releases", "raw.code.github"),
+    "org.scipulse.v1.CodeEvent": ("code_events", "raw.code.events"),
+    "org.scipulse.v1.SoftwareRecord": ("software_records", "raw.code.zenodo"),
 }
 
 
-def load_paper_schema() -> str:
-    contract_path = Path(os.getenv("PAPER_SCHEMA_PATH", "/opt/spark/contracts/paper.v1.avsc"))
-    if contract_path.exists():
-        return contract_path.read_text(encoding="utf-8")
-    return json.dumps(PAPER_V1_SCHEMA_FALLBACK)
+def _route(topic: str, record: str):
+    """Таблица назначения для (топик, имя записи) или None."""
+    table, want_topic = ROUTES.get(record, (None, None))
+    if table is None:
+        return None
+    if table == "papers":
+        return table if topic.startswith("raw.papers.") else None
+    return table if topic == want_topic else None
 
 
-def main() -> None:
-    spark = get_spark("scipulse-bronze-to-silver")
-    ensure_tables(spark)
-
-    latest_snap = get_latest_snapshot_id(spark, "lake.bronze.raw_events")
-    if latest_snap is None:
-        print("bronze.raw_events has no snapshots yet; nothing to process.")
-        print("rows_out=0")
-        spark.stop()
-        return
-
-    last_snap = get_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events")
-    if last_snap is not None and last_snap == latest_snap:
-        print(f"Already at latest snapshot {latest_snap}; nothing to process.")
-        print("rows_out=0")
-        spark.stop()
-        return
-
-    reader = spark.read
-    if last_snap is not None:
-        reader = reader.option("start-snapshot-id", str(last_snap)).option(
-            "end-snapshot-id", str(latest_snap)
-        )
-    else:
-        reader = reader.option("snapshot-id", str(latest_snap))
-
-    bronze_df = reader.table("lake.bronze.raw_events").filter(
-        F.col("topic").startswith("raw.papers.") & (F.length(F.col("value")) > 5)
-    )
-
-    batch_rows = bronze_df.count()
-    if batch_rows == 0:
-        set_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events", latest_snap)
-        print(f"No new paper events up to snapshot {latest_snap}.")
-        print("rows_out=0")
-        spark.stop()
-        return
-
-    schema_json = load_paper_schema()
-    decoded = (
-        bronze_df.withColumn(
-            "avro_payload", F.expr("substring(value, 6, length(value) - 5)")
-        )
-        .withColumn("p", from_avro(F.col("avro_payload"), schema_json))
-        .select("p.*")
-    )
-
+def merge_papers(spark, paper_df) -> int:
+    decoded = paper_df
     # Normalize DOI and arXiv ID (§6.5)
     norm = (
         decoded.withColumn(
@@ -198,10 +111,14 @@ def main() -> None:
         "topic_l2", F.coalesce(F.col("topic_l2"), F.lit("General"))
     )
 
+    rows = paper_df.count()
     # Records of one paper from several sources are merged (sources union, authors with ORCID,
     # comments/journal_ref from arXiv, max cited_by_count), not reduced to a single winner (§6.5).
+    # Ключ: свой -> ключ уже существующей строки silver (по paper_key, doi, arxiv_id) -> MERGE без OR.
+    silver_keys = spark.table("lake.silver.papers").select("paper_key", "doi", "arxiv_id")
+    norm = attach_silver_keys(resolve_paper_keys(norm), silver_keys)
     updates = (
-        dedup_batch(norm)
+        dedup_batch(norm, resolve_keys=False)
         .withColumn("project_slugs", F.array().cast("array<string>"))
         .withColumn("repo_links", F.array().cast("array<string>"))
     )
@@ -213,8 +130,6 @@ def main() -> None:
         MERGE INTO lake.silver.papers AS t
         USING paper_updates AS s
         ON t.paper_key = s.paper_key
-           OR (t.doi IS NOT NULL AND s.doi IS NOT NULL AND t.doi = s.doi)
-           OR (t.arxiv_id IS NOT NULL AND s.arxiv_id IS NOT NULL AND t.arxiv_id = s.arxiv_id)
         WHEN MATCHED THEN UPDATE SET
           t.doi            = coalesce(s.doi, t.doi),
           t.arxiv_id       = coalesce(s.arxiv_id, t.arxiv_id),
@@ -240,8 +155,124 @@ def main() -> None:
         """
     )
 
+    return rows
+
+
+def _max_skip_ratio() -> float:
+    raw = os.getenv("SILVER_AVRO_MAX_SKIP_RATIO", "0.05")
+    try:
+        ratio = float(raw)
+    except ValueError:
+        raise ValueError(f"SILVER_AVRO_MAX_SKIP_RATIO must be a number, got {raw!r}")
+    if not 0 <= ratio <= 1:
+        raise ValueError(f"SILVER_AVRO_MAX_SKIP_RATIO must be within [0, 1], got {raw!r}")
+    return ratio
+
+
+def process_batch(spark, bronze_df, resolver, repo_slugs) -> dict:
+    """Разбирает батч bronze по schema id, раскладывает по таблицам silver. Возвращает {таблица: строк}."""
+    raw = bronze_df.filter(
+        (F.col("topic").startswith("raw.papers.") | F.col("topic").startswith("raw.code."))
+        & (F.length(F.col("value")) > 5)
+    )
+    stats = {}
+    decoded = decode_records(raw, resolver, stats)
+    total, skipped = stats["total"], stats["skipped"]
+    print(f"avro_skipped={skipped} total={total}")
+    # Проверка до любого MERGE (и до сдвига watermark в main): джоба падает с кодом != 0.
+    max_ratio = _max_skip_ratio()
+    if total > 0 and skipped / total > max_ratio:
+        raise AvroSkipRatioExceeded(
+            f"avro skip ratio {skipped / total:.4f} > {max_ratio} (avro_skipped={skipped} total={total}; "
+            f"bad_magic={stats['bad_magic']} too_short={stats['too_short']} undecodable={stats['undecodable']})"
+        )
+
+    per_table = {}
+    for record, df in decoded.items():
+        topics_by_table = {}
+        for r in df.groupBy("topic").count().collect():
+            table = _route(r["topic"], record)
+            if table is None:
+                print(f"skip: unrouted topic={r['topic']} record={record} rows={r['count']}")
+            else:
+                topics_by_table.setdefault(table, []).append(r["topic"])
+        for table, topics in topics_by_table.items():
+            part = df.filter(F.col("topic").isin(topics))
+            per_table[table] = part if table not in per_table else per_table[table].unionByName(
+                part, allowMissingColumns=True
+            )
+
+    result = {}
+    if "papers" in per_table:
+        result["papers"] = merge_papers(spark, per_table["papers"])
+    if "repos" in per_table:
+        result["repos"] = merge_repos(spark, per_table["repos"], repo_slugs)
+    if "releases" in per_table:
+        result["releases"] = merge_releases(spark, per_table["releases"])
+    if "code_events" in per_table:
+        result["code_events"] = merge_code_events(spark, per_table["code_events"])
+    if "software_records" in per_table:
+        result["software_records"] = merge_software(spark, per_table["software_records"])
+    return result
+
+
+def load_repo_slugs(spark):
+    """DataFrame [repo_full_name, project_slug] из реестра ClickHouse (v_repos_current + v_projects_current)."""
+    rows = ch_query_rows(
+        "SELECT lower(r.github_full_name) AS repo_full_name, p.slug AS project_slug "
+        "FROM v_repos_current AS r INNER JOIN v_projects_current AS p ON r.project_id = p.id "
+        "WHERE p.status = 'active' AND r.github_full_name != ''"
+    )
+    return spark.createDataFrame(
+        [(r["repo_full_name"], r["project_slug"]) for r in rows], "repo_full_name string, project_slug string"
+    )
+
+
+def main() -> None:
+    spark = get_spark("scipulse-bronze-to-silver")
+    ensure_tables(spark)
+
+    latest_snap = get_latest_snapshot_id(spark, "lake.bronze.raw_events")
+    if latest_snap is None:
+        print("bronze.raw_events has no snapshots yet; nothing to process.")
+        print("rows_out=0")
+        spark.stop()
+        return
+
+    last_snap = get_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events")
+    if last_snap is not None and last_snap == latest_snap:
+        print(f"Already at latest snapshot {latest_snap}; nothing to process.")
+        print("rows_out=0")
+        spark.stop()
+        return
+
+    reader = spark.read
+    if last_snap is not None:
+        reader = reader.option("start-snapshot-id", str(last_snap)).option(
+            "end-snapshot-id", str(latest_snap)
+        )
+    else:
+        reader = reader.option("snapshot-id", str(latest_snap))
+
+    bronze_df = reader.table("lake.bronze.raw_events").filter(
+        (F.col("topic").startswith("raw.papers.") | F.col("topic").startswith("raw.code."))
+        & (F.length(F.col("value")) > 5)
+    )
+
+    batch_rows = bronze_df.count()
+    if batch_rows == 0:
+        set_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events", latest_snap)
+        print(f"No new paper or code events up to snapshot {latest_snap}.")
+        print("rows_out=0")
+        spark.stop()
+        return
+
+    resolver = sr_resolver(os.getenv("SCHEMA_REGISTRY_URL", "http://schema-registry:8081"))
+    # Ошибка резолвера или реестра роняет джобу (код 1): watermark не двигается.
+    process_batch(spark, bronze_df, resolver, load_repo_slugs(spark))
+
     set_watermark(spark, "bronze_to_silver", "lake.bronze.raw_events", latest_snap)
-    print(f"Merged paper updates up to snapshot {latest_snap}.")
+    print(f"Merged paper and code updates up to snapshot {latest_snap}.")
     print(f"rows_out={batch_rows}")
     spark.stop()
 

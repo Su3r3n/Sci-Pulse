@@ -14,4 +14,7 @@ silver_papers:
   row_checks_lookback_hours: 24
   row_count_max_change_pct: 50
 
+# Код (S4/P5): проверки без порогов.
+silver_code: {}
+
 gold_post: {}

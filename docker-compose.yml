@@ -25,6 +25,7 @@ x-spark-env: &spark-env
   MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
   MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_pass}
   KAFKA_BOOTSTRAP: kafka:9092
+  SCHEMA_REGISTRY_URL: http://schema-registry:8081
   CLICKHOUSE_HOST: clickhouse
   CLICKHOUSE_HTTP_PORT: 8123
   CLICKHOUSE_DB: ${CLICKHOUSE_DB:-scipulse}
@@ -553,6 +554,7 @@ services:
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
       OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       OPENALEX_SORT: ${OPENALEX_SORT:-publication_date}   # updated_date работает только на платном плане OpenAlex
       HARVESTER_POLL_INTERVAL: ${HARVESTER_POLL_INTERVAL:-24h}
     volumes:

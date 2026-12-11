@@ -1,0 +1,46 @@
+{
+  "hits": {
+    "hits": [
+      {
+        "created": "2026-11-01T00:00:00.000000+00:00",
+        "id": 14000001,
+        "conceptrecid": "14000000",
+        "metadata": {
+          "title": "Record without a DOI",
+          "publication_date": "2026-11-01",
+          "related_identifiers": [],
+          "version": "0.1",
+          "resource_type": {"title": "Software", "type": "software"}
+        },
+        "title": "Record without a DOI",
+        "links": {"self": "https://zenodo.org/api/records/14000001"},
+        "updated": "2026-11-01T00:00:00.000000+00:00",
+        "recid": "14000001",
+        "status": "published"
+      },
+      {
+        "created": "2026-11-02T00:00:00.000000+00:00",
+        "id": 14000002,
+        "conceptrecid": "14000000",
+        "doi": "10.5281/zenodo.14000002",
+        "conceptdoi": "10.5281/zenodo.14000000",
+        "metadata": {
+          "title": "",
+          "doi": "10.5281/zenodo.14000002",
+          "publication_date": "2026-11-02",
+          "related_identifiers": [
+            {"identifier": "https://github.com/scikit-hep/awkward", "relation": "isSupplementTo", "scheme": "url"}
+          ],
+          "version": "0.2",
+          "resource_type": {"title": "Software", "type": "software"}
+        },
+        "links": {"self": "https://zenodo.org/api/records/14000002"},
+        "updated": "2026-11-02T00:00:00.000000+00:00",
+        "recid": "14000002",
+        "status": "published"
+      }
+    ],
+    "total": 2
+  },
+  "links": {"self": "https://zenodo.org/api/records?page=1&size=100&sort=mostrecent"}
+}

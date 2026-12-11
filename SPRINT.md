@@ -19,3 +19,8 @@
 - [h] H1. Живая проверка на стенде | тип: human | зависит: P2c, P4d
 
 Минимум раунда (решение владельца): C2 круг 2, P2b, P2c, P4a, P4b, P4c (HarvesterDown, ConsumerLagHigh, DlqRateHigh, MartStale, DqFailed, ReconMismatch), P4d только pipeline-health, затем H1. Остальные 4 алерта и 3 дашборда откладываются.
+
+S4 срез 1 (без Docker): спека docs/plans/wave2-s4-spec-part1.md
+- [x] K1. C4 GitHub + C5 Zenodo + обобщение sink (Go) | ревью: accept с замечаниями, ETag после Put исправлен | исп.: coder-1
+- [x] K2. P5 avro_router, code_silver, DQ silver_code (Spark) | ревью: accept с замечаниями, порог пропущенных кадров добавлен | исп.: coder-2
+- [h] H2. Живая проверка S4 на стенде: запись настоящих ответов GitHub и Zenodo, прогон bronze_to_silver по новым топикам
