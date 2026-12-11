@@ -35,7 +35,11 @@ step_bronze_ingest() { spark_job "$JOBS_DIR/bronze_ingest.py" "$@"; }
 step_bronze_to_silver() { spark_job "$JOBS_DIR/bronze_to_silver.py" "$@"; }
 step_enrich_projects() { spark_job "$JOBS_DIR/enrich_projects.py" "$@"; }
 step_link_entities() { spark_job "$JOBS_DIR/link_entities.py" "$@"; }
-step_dq_silver() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers,silver_code,silver_links}" --fail-on error "$@"; }
+step_dq_silver() {
+  local approve=()
+  [ -n "${DQ_APPROVED_BY:-}" ] && approve=(--accept-row-count --approved-by "$DQ_APPROVED_BY")
+  spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_SILVER_SUITES:-silver_papers,silver_code,silver_links}" --fail-on error ${approve[@]+"${approve[@]}"} "$@"
+}
 step_gold_trends() { spark_job "$JOBS_DIR/silver_to_gold_trends.py" "$@"; }
 step_gold_impact() { spark_job "$JOBS_DIR/silver_to_gold_impact.py" "$@"; }
 step_dq_gold() { spark_job "$DQ_DIR/dq_run.py" --suites "${DQ_GOLD_SUITES:-gold_post}" --fail-on error "$@"; }
@@ -44,9 +48,7 @@ step_maintenance_rewrite() { spark_job "$JOBS_DIR/maintenance.py" --action rewri
 step_maintenance_expire() { spark_job "$JOBS_DIR/maintenance.py" --action expire "$@"; }
 step_maintenance_orphans() { spark_job "$JOBS_DIR/maintenance.py" --action orphans "$@"; }
 step_backfill_openalex() {
-  echo "not implemented (P7, S4-6)" >&2
-  echo "rows_out=0"
-  return 1
+  spark_job "$JOBS_DIR/backfill_openalex.py" --snapshot-path "${SNAPSHOT_PATH:-}" --filter "${FILTER:-}" ${MONTH:+--month "$MONTH"} "$@"
 }
 step_replay_dlq() {
   local dry=()

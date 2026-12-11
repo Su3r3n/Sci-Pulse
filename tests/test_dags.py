@@ -263,3 +263,57 @@ def test_no_params_in_any_bash_command(dagbag):
                 assert "params" not in _cmd(t), f"{dag_id}.{t.task_id}: params in bash_command"
                 if "params" in str(getattr(t, "env", None) or ""):
                     assert t.append_env is True, f"{dag_id}.{t.task_id}: env= without append_env=True"
+
+
+# ---------------------------------------------------------------- backfill_openalex (S4 срез 3, wave2-s4-spec-part3.md, раздел 5)
+
+BACKFILL_PATTERNS = {
+    "snapshot_path": "^[A-Za-z0-9_./=-]+$",
+    "filter": "^[A-Za-z_.]+:[A-Za-z0-9|]+(,[A-Za-z_.]+:[A-Za-z0-9|]+)*$",
+    "month": r"^(\d{4}-\d{2})?$",
+    "approved_by": "^[A-Za-z0-9_.@-]{0,64}$",
+}
+BACKFILL_ENV = {"backfill_openalex": {"SNAPSHOT_PATH", "FILTER", "MONTH"}, "dq_silver": {"DQ_APPROVED_BY"}}
+
+
+def test_backfill_static_env_and_append_env():
+    """Без Airflow: у backfill_openalex и dq_silver params идут только через env= с append_env=True."""
+    kw = _static_task_kwargs()
+    for tid, names in BACKFILL_ENV.items():
+        task = kw.get(f"backfill_openalex:{tid}")
+        assert task is not None, f"backfill_openalex:{tid} not found"
+        assert "params" not in str(task.get("bash_command")), task.get("bash_command")
+        env = task.get("env")
+        assert isinstance(env, dict), f"{tid}: env = {env!r}"
+        assert names <= set(env), f"{tid}: env = {env}"
+        assert all("params" in str(env[n]) for n in names), env
+        assert task.get("append_env") is True, tid
+
+
+def test_backfill_dag_params_patterns(dagbag):
+    dag = _dag(dagbag, "backfill_openalex")
+    assert set(BACKFILL_PATTERNS) <= set(dag.params.keys())
+    for name, pattern in BACKFILL_PATTERNS.items():
+        assert dag.params.get_param(name).schema.get("pattern") == pattern, name
+    assert dag.params["month"] == ""
+    assert dag.params["approved_by"] == ""
+
+
+def test_backfill_dag_env_and_chain(dagbag):
+    dag = _dag(dagbag, "backfill_openalex")
+    assert {tid: set(dag.get_task(tid).downstream_task_ids) for tid in dag.task_ids} == {
+        "backfill_openalex": {"dq_silver"},
+        "dq_silver": {"gold_trends"},
+        "gold_trends": set(),
+    }
+    for tid, names in BACKFILL_ENV.items():
+        t = dag.get_task(tid)
+        assert re.search(rf"steps\.sh\s+{tid}\b", _cmd(t)), _cmd(t)
+        assert "params" not in _cmd(t)
+        env = t.env or {}
+        assert names <= set(env), f"{tid}: env = {env}"
+        assert all("params" in str(env[n]) for n in names), env
+        assert t.append_env is True, tid
+    assert "params.month" in str(dag.get_task("backfill_openalex").env["MONTH"])
+    assert "params.approved_by" in str(dag.get_task("dq_silver").env["DQ_APPROVED_BY"])
+    assert "--months all" in _cmd(dag.get_task("gold_trends"))

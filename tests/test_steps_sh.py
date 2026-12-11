@@ -65,7 +65,7 @@ def env(tmp_path):
     jobs.mkdir()
     dq = tmp_path / "dq"
     dq.mkdir()
-    e = {k: v for k, v in os.environ.items() if k not in ("HARVESTER_MODE", "REASON", "SINCE", "DRY_RUN")}
+    e = {k: v for k, v in os.environ.items() if k not in ("HARVESTER_MODE", "REASON", "SINCE", "DRY_RUN", "SNAPSHOT_PATH", "FILTER", "MONTH", "DQ_APPROVED_BY")}
     e.update(
         PATH=f"{bindir}{os.pathsep}{e.get('PATH', '')}",
         SPARK_HOME=str(spark_home),
@@ -187,10 +187,56 @@ def test_harvest_without_mode_has_no_offline(env):
     assert last_line(res.stdout) == "rows_out=0"
 
 
-def test_backfill_openalex_not_implemented(env):
-    res = run_step(env, "backfill_openalex")
-    assert res.returncode == 1
-    assert "not implemented" in res.stdout + res.stderr
+def test_backfill_openalex_passes_env_to_spark_submit(env):
+    # S4 срез 3 (wave2-s4-spec-part3.md, раздел 5): SNAPSHOT_PATH, FILTER, MONTH из env доходят до джобы.
+    res = run_step(
+        env, "backfill_openalex",
+        SNAPSHOT_PATH="works/updated_date=2026-11-02", FILTER="topics.id:T10001|T10002", MONTH="2026-11",
+        STUB_OUT="backfill: files=1 lines=10 bad=0 filtered_out=2 invalid=1 candidates=7 written=7\\nrows_out=7",
+    )
+    assert res.returncode == 0, res.stderr
+    assert "not implemented" not in res.stdout + res.stderr
+    assert "CALL spark-submit" in calls(env)
+    args = stub_args(env)
+    assert any(a.endswith("/backfill_openalex.py") for a in args), args
+    assert args[args.index("--snapshot-path") + 1] == "works/updated_date=2026-11-02"
+    assert args[args.index("--filter") + 1] == "topics.id:T10001|T10002"
+    assert args[args.index("--month") + 1] == "2026-11"
+    assert last_line(res.stdout) == "rows_out=7"
+
+
+def test_backfill_openalex_without_month_has_no_month_flag(env):
+    e = {k: v for k, v in env.items() if k != "MONTH"}
+    res = run_step(e, "backfill_openalex", SNAPSHOT_PATH="works", FILTER="topics.id:T1", STUB_OUT="rows_out=0")
+    assert res.returncode == 0, res.stderr
+    assert "--month" not in stub_args(e)
+    assert last_line(res.stdout) == "rows_out=0"
+
+
+@pytest.mark.parametrize("rc", [1, 2])
+def test_backfill_openalex_keeps_job_exit_code(env, rc):
+    res = run_step(env, "backfill_openalex", SNAPSHOT_PATH="../x", FILTER="topics.id:T1", STUB_OUT="rows_out=0", STUB_RC=str(rc))
+    assert res.returncode == rc
+    assert ROWS_OUT.match(last_line(res.stdout))
+
+
+def test_dq_silver_approved_by_adds_both_flags(env):
+    res = run_step(env, "dq_silver", "--run-id", "r", "--dag-run-id", "d", DQ_APPROVED_BY="owner@lab", STUB_OUT="rows_out=1")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(env)
+    assert "--accept-row-count" in args, args
+    assert args[args.index("--approved-by") + 1] == "owner@lab"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_dq_silver_without_approved_by_has_no_flags(env, value):
+    e = {k: v for k, v in env.items() if k != "DQ_APPROVED_BY"}
+    if value is not None:
+        e["DQ_APPROVED_BY"] = value
+    res = run_step(e, "dq_silver", "--run-id", "r", "--dag-run-id", "d", STUB_OUT="rows_out=1")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(e)
+    assert "--accept-row-count" not in args and "--approved-by" not in args, args
 
 
 def test_replay_dlq_passes_reason_since_dry_run(env):

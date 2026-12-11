@@ -27,21 +27,38 @@ with DAG(
     max_active_runs=1,
     default_args=default_args,
     params={
-        "snapshot_path": Param("", type="string", description="Путь к снапшоту OpenAlex"),
-        "filter": Param("", type="string", description="Фильтр works"),
+        "snapshot_path": Param(
+            "", type="string", pattern="^[A-Za-z0-9_./=-]+$",
+            description="Путь к снапшоту OpenAlex внутри data/backfill",
+        ),
+        "filter": Param(
+            "", type="string", pattern="^[A-Za-z_.]+:[A-Za-z0-9|]+(,[A-Za-z_.]+:[A-Za-z0-9|]+)*$",
+            description="Фильтр works, например topics.id:T10001|T10002",
+        ),
+        "month": Param("", type="string", pattern=r"^(\d{4}-\d{2})?$", description="Месяц publication_date YYYY-MM (пусто: все)"),
+        "approved_by": Param(
+            "", type="string", pattern="^[A-Za-z0-9_.@-]{0,64}$",
+            description="Кто подтвердил скачок числа строк для dq_silver (пусто: без подтверждения)",
+        ),
     },
     tags=["scipulse", "manual"],
 ) as dag:
     backfill = BashOperator(
         task_id="backfill_openalex",
         bash_command=f"{STEPS} backfill_openalex",
-        env={"SNAPSHOT_PATH": "{{ params.snapshot_path }}", "FILTER": "{{ params.filter }}"},
+        env={
+            "SNAPSHOT_PATH": "{{ params.snapshot_path }}",
+            "FILTER": "{{ params.filter }}",
+            "MONTH": "{{ params.month }}",
+        },
         append_env=True,
         execution_timeout=timedelta(hours=6),
     )
     dq_silver = BashOperator(
         task_id="dq_silver",
         bash_command=f"{STEPS} dq_silver {DQ_ARGS}",
+        env={"DQ_APPROVED_BY": "{{ params.approved_by }}"},
+        append_env=True,
         execution_timeout=timedelta(minutes=20),
     )
     gold_trends = BashOperator(

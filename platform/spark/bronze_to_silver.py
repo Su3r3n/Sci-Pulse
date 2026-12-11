@@ -34,7 +34,8 @@ def _route(topic: str, record: str):
     return table if topic == want_topic else None
 
 
-def merge_papers(spark, paper_df) -> int:
+def prepare_paper_updates(spark, paper_df):
+    """Нормализация пакета paper.v1 -> одна строка на paper_key (готово к MERGE в lake.silver.papers)."""
     decoded = paper_df
     # Normalize DOI and arXiv ID (§6.5)
     norm = (
@@ -111,7 +112,6 @@ def merge_papers(spark, paper_df) -> int:
         "topic_l2", F.coalesce(F.col("topic_l2"), F.lit("General"))
     )
 
-    rows = paper_df.count()
     # Records of one paper from several sources are merged (sources union, authors with ORCID,
     # comments/journal_ref from arXiv, max cited_by_count), not reduced to a single winner (§6.5).
     # Ключ: свой -> ключ уже существующей строки silver (по paper_key, doi, arxiv_id) -> MERGE без OR.
@@ -122,7 +122,12 @@ def merge_papers(spark, paper_df) -> int:
         .withColumn("project_slugs", F.array().cast("array<string>"))
         .withColumn("repo_links", F.array().cast("array<string>"))
     )
+    return updates
 
+
+def merge_papers(spark, paper_df) -> int:
+    rows = paper_df.count()
+    updates = prepare_paper_updates(spark, paper_df)
     updates.createOrReplaceTempView("paper_updates")
 
     spark.sql(

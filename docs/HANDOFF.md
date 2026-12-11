@@ -43,6 +43,9 @@
 | P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
 | P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
 | S4-live | не проверено живьём: GitHub и Zenodo API (`related.identifier`, поле `relation`), Schema Registry, `bronze_to_silver` по новым топикам, запросы к CH и `DROP PARTITION` в gold v1, `groupBitXor(cityHash64(...))` | стенд владельца (H2, H3) |
+| P7-I1 | `backfill_openalex.py`: пустой `--snapshot-path ""` разрешается в сам корень `BACKFILL_ROOT` и джоба обходит всю папку (из DAG недостижимо, через `steps.sh` возможно) — отклонять с кодом 2 | `platform/spark/backfill_openalex.py`, coder-2 |
+| P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
+| P7-live | не проверено живьём: снапшот OpenAlex (идентификаторы hep-ex в `topics.id` / `primary_topic.id` / `concepts.id`, месяц по `publication_date` или `updated_date`), двойной прогон на Iceberg, сумма в `dm_research_trends`, `row_count_change` после бэкфилла (параметр `approved_by`) | стенд владельца (H4) |
 | Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
 
 **Не проверено живьём (нужен стенд владельца):** `CatchUp` на настоящей компактной теме, блокировки на реальном Postgres с шестью источниками,

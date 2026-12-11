@@ -73,6 +73,7 @@ x-airflow-common: &airflow-common
     - ./contracts:/opt/spark/contracts:ro
     - ./reference:/opt/spark/reference:ro
     - ./data/cache:/opt/airflow/data/cache
+    - ./data/backfill:/opt/airflow/data/backfill:ro
     - airflow_state:/opt/airflow/state
     - airflow_logs:/opt/airflow/logs
 

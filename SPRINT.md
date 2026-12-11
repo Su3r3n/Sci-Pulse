@@ -30,3 +30,9 @@ S4 срез 2: спека docs/plans/wave2-s4-spec-part2.md
 - [x] P6-K2. Gold v1 (impact, trends), защита DROP PARTITION | ревью: return, исправлено в круге 2 | исп.: coder-2
 - [x] P6-T. Тесты, scripts/eval_links.py, шаблон docs/benchmarks/links-precision.md | исп.: tester
 - [h] H3. Разметка ~100 пар (evals/g1/links_labeled.csv), затем scripts/eval_links.py -> precision по правилам
+
+S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
+- [x] P7-K1. backfill_openalex.py, prepare_paper_updates | ревью: accept с замечаниями | исп.: coder-2
+- [x] P7-K2. DAG backfill_openalex, steps.sh, том data/backfill | ревью: accept | исп.: coder-2
+- [x] P7-T. Фикстуры tests/fixtures/backfill, тесты | исп.: tester
+- [h] H4. Скачать срез снапшота OpenAlex (один месяц, hep-ex), двойной прогон backfill_openalex, сверка контрольной суммы на стенде

@@ -70,7 +70,9 @@ def dedup_batch(norm: DataFrame, resolve_keys: bool = True) -> DataFrame:
     # The same source can deliver the same paper more than once in a batch (replayed fixtures, arXiv
     # v1/v2, an inclusive from_publication_date cursor): keep the latest record per (paper, source),
     # otherwise building the source_ids map fails with DUPLICATED_MAP_KEY.
-    w_src = Window.partitionBy("paper_key", "source").orderBy(F.col("updated_at").desc(), F.col("ingested_at").desc())
+    w_src = Window.partitionBy("paper_key", "source").orderBy(
+        F.col("updated_at").desc(), F.col("ingested_at").desc(), F.col("source_id").asc()
+    )
     norm = norm.withColumn("_src_rn", F.row_number().over(w_src)).filter(F.col("_src_rn") == 1).drop("_src_rn")
     has_orcid = F.exists("authors", lambda a: a["orcid"].isNotNull())
     ranked = norm.withColumn(
@@ -80,9 +82,11 @@ def dedup_batch(norm: DataFrame, resolve_keys: bool = True) -> DataFrame:
         .otherwise(F.lit(0)),
     )
     # latest record wins for title / abstract / published_at / topic mapping
-    w_latest = Window.partitionBy("paper_key").orderBy(F.col("updated_at").desc(), F.col("ingested_at").desc())
+    w_latest = Window.partitionBy("paper_key").orderBy(
+        F.col("updated_at").desc(), F.col("ingested_at").desc(), F.col("source_id").asc()
+    )
     w_authors = Window.partitionBy("paper_key").orderBy(
-        F.col("_authors_rank").desc(), F.col("updated_at").desc(), F.col("ingested_at").desc()
+        F.col("_authors_rank").desc(), F.col("updated_at").desc(), F.col("ingested_at").desc(), F.col("source_id").asc()
     )
     ranked = (
         ranked.withColumn("_rn", F.row_number().over(w_latest))

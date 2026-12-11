@@ -89,3 +89,28 @@ def test_k3_zenodo_fixtures_follow_api_shapes():
     assert any(not h.get("doi") for h in inv) and any(not h["metadata"].get("title") for h in inv)
     with pytest.raises(json.JSONDecodeError):
         _load(ZENODO / "03_corrupt.json")
+
+
+# ---------------------------------------------------------------- S4 срез 3 (wave2-s4-spec-part3.md, раздел 5)
+
+BACKFILL_VOLUME = "./data/backfill:/opt/airflow/data/backfill:ro"
+
+
+def test_compose_backfill_volume_where_cache_is_mounted(compose):
+    with_cache = [
+        name for name, svc in compose["services"].items()
+        if "./data/cache:/opt/airflow/data/cache" in (svc.get("volumes") or [])
+    ]
+    assert with_cache, "no service mounts ./data/cache:/opt/airflow/data/cache"
+    for name in with_cache:
+        assert BACKFILL_VOLUME in compose["services"][name]["volumes"], name
+    for name in ("airflow-scheduler", "airflow-dag-processor", "airflow-api-server"):
+        if name in compose["services"]:
+            assert name in with_cache, f"{name}: no ./data/cache mount"
+
+
+def test_gitignore_ignores_backfill_but_keeps_gitkeep():
+    lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "data/backfill/*" in lines
+    assert "!data/backfill/.gitkeep" in lines
+    assert (ROOT / "data" / "backfill" / ".gitkeep").exists()

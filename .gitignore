@@ -7,6 +7,8 @@ secrets/
 # Data, Caches & Local Volumes
 data/cache/*
 !data/cache/.gitkeep
+data/backfill/*
+!data/backfill/.gitkeep
 tmp/
 *.log
 
