@@ -1,7 +1,43 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (S3, раунд 1 готов)
+# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живая проверка H1 в процессе)
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
+
+## 0. Итоги на 2026-12-12 (читать первым)
+
+**Код Волны 2 написан и запушен** (ветка `claude/upbeat-goodall-bw07ld`, на момент записки последний коммит `5c87aa5`, PR не создавался):
+S3 (минимум): C2, C3, C7, M3, M6, P2 (Airflow), P4 (Grafana: 6 алертов из 10, один дашборд pipeline-health из 4);
+S4: C4, C5, P5, P6, P7. Спеки: `docs/plans/wave2-s3-round3-spec.md`, `wave2-s4-spec-part1..3.md`; индекс и карточки: `SPRINT.md`, `sprint/`.
+Роли агентов — по `lean-coder` (репозиторий `Su3r3n/lean-coder`), но с моделями из этой записки: тестер и ревьюер на opus или sonnet, кодеры haiku/sonnet.
+
+**Живая проверка H1** на домашнем ПК (Windows, Docker Desktop, диск Docker на `F:\DockerDesktopWSL`, лимит памяти ≈ 23,5 ГБ),
+запуск: `& "C:\Program Files\Git\bin\bash.exe" -c "bash scripts/h1_live_check.sh 2>&1 | tee h1.log"`. Результат:
+- работает: сборка образов `scipulse/spark`, `scipulse/airflow:3.0.6`, `scipulse/grafana:11.3.0` (плагин ClickHouse 4.14.0), `scipulse/debezium-connect` (JMX-агент);
+  весь стек `core`+`full` поднимается и `healthy`; ошибок импорта DAG нет; в Grafana 6 правил; запись `ops_pipeline_runs` из Airflow работает.
+- **не закончено:** прогон DAG `scipulse_etl` до `success`. Последний шаг: `harvest` теперь вызывается как `harvester run --once ...`
+  (коммит `5c87aa5`), результат повторного запуска ещё не смотрели. Spark-задачи (`bronze_ingest`, `bronze_to_silver`, `enrich_projects`,
+  `link_entities`, `dq_silver`, `gold_trends`, `gold_impact`, `dq_gold`, `reconcile`) в Airflow ещё ни разу не запускались.
+
+Ошибки, найденные живьём (все исправлены; в песочнице не видны, потому что образы там не собираются): профиль `core` при сборке `spark`
+(`Makefile`, скрипт H1); права папки `/kafka/jmx` (`ADD --chmod` задаёт права и каталогу); версия плагина Grafana (4.14.1 на grafana.com нет, 4.14.0 есть);
+окно healthcheck Grafana (миграции 3 минуты на медленном диске); `data_interval_*` и `ts_nodash` не определены при ручном запуске в Airflow 3
+(теперь `dag_run.run_after`); ClickHouse отвечает 403, если логин передан и в `Authorization`, и в `X-ClickHouse-User`; шаг `harvest` вызывал
+несуществующую подкоманду; `airflow dags list-runs` принимает dag_id позиционно; `python3` в Git Bash нет. Урок: каждый вызов одной части другой
+(CLI harvester, аргументы Spark-джоб и `dq_run.py`, переменные окружения контейнеров) стоит сверять с реальным контрактом до живого запуска.
+
+**Ловушки Docker Desktop (на ПК с мало места на `C:`):** диск `docker_data.vhdx` и маленький `main\ext4.vhdx` (в нём база образов) должны жить на одном диске
+с запасом; перенос через настройки не применится, если на `C:` нет места; после неудачных переносов Docker стартует пустым, образы пересобираются
+(40–60 минут). Не удалять `F:\DockerDesktopWSL` без нужды.
+
+**Что делать дальше (по порядку):**
+1. `git pull`, затем `docker compose --profile core --profile full exec -T airflow-scheduler airflow dags trigger scipulse_etl`.
+2. Состояние: `airflow dags list-runs scipulse_etl` (dag_id позиционно), `airflow tasks states-for-dag-run scipulse_etl <run_id>`,
+   `SELECT task_id, status, rows_out FROM scipulse.ops_pipeline_runs ORDER BY started_at` через `clickhouse-client`.
+3. Для первой `failed` задачи прочитать лог: `/opt/airflow/logs/dag_id=scipulse_etl/run_id=<run_id>/task_id=<задача>/attempt=N.log` (внутри `airflow-scheduler`).
+   Файлы DAG и `platform/etl` смонтированы в контейнеры: после `git pull` пересборка не нужна.
+4. Когда DAG станет `success`: H2 (настоящие ответы GitHub и Zenodo, `GITHUB_TOKEN` в `.env`), H3 (разметка ~100 пар, `scripts/eval_links.py`),
+   H4 (срез OpenAlex на один месяц, двойной прогон `backfill_openalex`). Затем хвосты Волны 2 и приёмка; PR и слияние только по команде владельца.
+5. Волна 3 (S5 нагрузка и chaos, S6 релиз, `scipulse_part1_agents_plan.md`) начинается только после зелёного `make nuke && make up-full`.
 
 ## 1. Где мы
 
