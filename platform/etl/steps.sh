@@ -29,7 +29,9 @@ spark_job() { run_job $SPARK_SUBMIT "$@"; }
 step_harvest() {
   local mode=()
   [ "${HARVESTER_MODE:-}" = "--offline" ] && mode=(--offline)
-  run_job "$HARVESTER_BIN" harvest ${mode[@]+"${mode[@]}"} "$@"
+  # Один проход и выход: у harvester нет подкоманды harvest (допустимы run, replay-dlq или флаги), а без --once он
+  # работает как демон и не завершается. Имя шага в аргументы harvester не попадает.
+  run_job "$HARVESTER_BIN" run --once ${mode[@]+"${mode[@]}"} "$@"
 }
 step_bronze_ingest() { spark_job "$JOBS_DIR/bronze_ingest.py" "$@"; }
 step_bronze_to_silver() { spark_job "$JOBS_DIR/bronze_to_silver.py" "$@"; }

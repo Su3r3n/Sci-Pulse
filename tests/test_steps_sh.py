@@ -187,6 +187,18 @@ def test_harvest_without_mode_has_no_offline(env):
     assert last_line(res.stdout) == "rows_out=0"
 
 
+def test_harvest_runs_a_single_pass_and_does_not_pass_the_step_name(env):
+    # Найдено на стенде: harvester не знает подкоманду "harvest" (допустимы run, replay-dlq, флаги), а без --once
+    # он работает как демон. Шаг должен вызывать `harvester run --once ...` и не передавать имя шага.
+    res = run_step(env, "harvest", "--until", "2026-12-12T03:00:00+00:00", "--sources", "openalex,arxiv")
+    assert res.returncode == 0, res.stderr
+    args = stub_args(env)
+    assert args[:2] == ["run", "--once"], args
+    assert "harvest" not in args
+    assert "--until" in args and "2026-12-12T03:00:00+00:00" in args
+    assert "--sources" in args and "openalex,arxiv" in args
+
+
 def test_backfill_openalex_passes_env_to_spark_submit(env):
     # S4 срез 3 (wave2-s4-spec-part3.md, раздел 5): SNAPSHOT_PATH, FILTER, MONTH из env доходят до джобы.
     res = run_step(
