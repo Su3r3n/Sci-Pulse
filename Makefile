@@ -15,7 +15,7 @@ up:
 
 # P2c: образ airflow копирует /opt/spark из scipulse/spark, поэтому spark собирается первым.
 up-full:
-	$(COMPOSE) --profile spark build spark
+	$(COMPOSE) --profile core --profile spark build spark
 	$(COMPOSE) --profile core --profile full up -d --build --wait
 
 down:

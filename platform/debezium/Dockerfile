@@ -29,10 +29,11 @@ RUN test -f /kafka/connect/confluent-avro-converter/kafka-connect-avro-converter
 # separately: f9c53eb0aa1828c3c9cd7647238563e43a4ed68c.
 ARG JMX_EXPORTER_VERSION=1.0.1
 ARG JMX_EXPORTER_SHA256=7d61f737fd661610ccc14aea79764faa1ea94a340cbc8f0029b3d2edea3d80c1
+RUN mkdir -p /kafka/jmx && chmod 755 /kafka/jmx
 ADD --checksum=sha256:${JMX_EXPORTER_SHA256} --chmod=0644 \
     https://repo1.maven.org/maven2/io/prometheus/jmx/jmx_prometheus_javaagent/${JMX_EXPORTER_VERSION}/jmx_prometheus_javaagent-${JMX_EXPORTER_VERSION}.jar \
     /kafka/jmx/jmx_prometheus_javaagent.jar
-COPY jmx-exporter.yml /kafka/jmx/jmx-exporter.yml
+COPY --chmod=0644 jmx-exporter.yml /kafka/jmx/jmx-exporter.yml
 ENV KAFKA_OPTS="-javaagent:/kafka/jmx/jmx_prometheus_javaagent.jar=9404:/kafka/jmx/jmx-exporter.yml"
 
 # Credentials for the FileConfigProvider (registry.json) are written here at start-up by the entrypoint.
