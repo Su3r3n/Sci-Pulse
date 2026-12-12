@@ -32,7 +32,7 @@ step 08_up_full           $C --profile core --profile full up -d --wait --wait-t
 step 09_dag_import_errors bash -c "$C exec -T airflow-scheduler airflow dags list-import-errors | tee /dev/stderr | grep -q 'No data found'"
 step 10_dags_listed       bash -c "$C exec -T airflow-scheduler airflow dags list -o plain | grep -c -E 'scipulse_etl|iceberg_maintenance|backfill_openalex|dlq_replay' | grep -q '^4$'"
 step 11_prometheus_connect bash -c "curl -fsS http://127.0.0.1:9090/api/v1/targets | grep -q '\"job\":\"connect\"'"
-step 12_grafana_rules     bash -c "curl -fsS -u \${GF_SECURITY_ADMIN_USER:-admin}:\${GF_SECURITY_ADMIN_PASSWORD:-admin} http://127.0.0.1:3000/api/v1/provisioning/alert-rules | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if len(d)==6 else 1)'"
+step 12_grafana_rules     bash -c "curl -fsS -u \${GF_SECURITY_ADMIN_USER:-admin}:\${GF_SECURITY_ADMIN_PASSWORD:-admin} http://127.0.0.1:3000/api/v1/provisioning/alert-rules | grep -o '\"title\"' | wc -l | grep -q '^ *6\$'"
 if ! $C ps --status running --services 2>/dev/null | grep -q '^airflow-scheduler$'; then
   echo "airflow-scheduler не запущен: шаги 13-15 пропущены"
   RES+=("FAIL  13_trigger_etl (airflow-scheduler не запущен, шаги 13-15 пропущены)")
@@ -41,7 +41,7 @@ else
   # ожидание завершения прогона до 40 минут; итог по состоянию последнего прогона
   S=none
   for i in $(seq 1 80); do
-    S=$($C exec -T airflow-scheduler airflow dags list-runs -d scipulse_etl -o json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["state"] if d else "none")' 2>/dev/null || echo none)
+    S=$($C exec -T airflow-scheduler airflow dags list-runs -d scipulse_etl -o json 2>/dev/null | grep -o '"state": *"[a-z_]*"' | head -1 | sed 's/.*"\([a-z_]*\)"$/\1/'); S="${S:-none}"
     case "$S" in success|failed) break;; esac
     sleep 30
   done
