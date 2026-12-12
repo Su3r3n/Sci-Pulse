@@ -10,7 +10,9 @@ from airflow.sdk import DAG, Param
 from scipulse_lib.callbacks import on_failure_callback, on_success_callback
 
 STEPS = "bash /opt/etl/steps.sh"
-DQ_ARGS = "--run-id {{ ti.task_id }}-{{ ts_nodash }}-{{ ti.try_number }} --dag-run-id {{ run_id }}"
+# У запуска вручную нет logical_date, поэтому ts_nodash не определён: подставляется время запуска (dag_run.run_after).
+RUN_TS = "{{ ts_nodash | default(dag_run.run_after.strftime('%Y%m%dT%H%M%S'), true) }}"
+DQ_ARGS = f"--run-id {{{{ ti.task_id }}}}-{RUN_TS}-{{{{ ti.try_number }}}} --dag-run-id {{{{ run_id }}}}"
 
 default_args = {
     "retries": 0,

@@ -12,7 +12,14 @@ from scipulse_lib.callbacks import on_failure_callback, on_success_callback
 from scipulse_lib.check_sources import run as check_sources_run
 
 STEPS = "bash /opt/etl/steps.sh"
-DQ_ARGS = "--run-id {{ ti.task_id }}-{{ ts_nodash }}-{{ ti.try_number }} --dag-run-id {{ run_id }}"
+# В Airflow 3 у запуска вручную нет logical_date и интервала данных: data_interval_*, ts, ts_nodash в шаблоне не определены.
+# Для них подставляется dag_run.run_after (время запуска), поэтому DAG работает и по расписанию, и при ручном запуске.
+RUN_TS = "{{ ts_nodash | default(dag_run.run_after.strftime('%Y%m%dT%H%M%S'), true) }}"
+INTERVAL_END = "{{ (data_interval_end | default(dag_run.run_after, true)).isoformat() }}"
+INTERVAL_START = (
+    "{{ (data_interval_start | default(dag_run.run_after - macros.timedelta(days=1), true)).isoformat() }}"
+)
+DQ_ARGS = f"--run-id {{{{ ti.task_id }}}}-{RUN_TS}-{{{{ ti.try_number }}}} --dag-run-id {{{{ run_id }}}}"
 
 default_args = {
     "retries": 2,
@@ -51,7 +58,7 @@ with DAG(
     harvest = step(
         "harvest",
         45,
-        "--until {{ data_interval_end }} --sources {{ ti.xcom_pull(task_ids='check_sources') | join(',') }}",
+        f"--until {INTERVAL_END} --sources {{{{ ti.xcom_pull(task_ids='check_sources') | join(',') }}}}",
         pool="default_pool",
     )
     bronze_ingest = step("bronze_ingest", 30, "--trigger availableNow")
@@ -63,7 +70,7 @@ with DAG(
     gold_impact = step("gold_impact", 20)
     dq_gold = step("dq_gold", 10, DQ_ARGS, retries=1)
     reconcile = step(
-        "reconcile", 15, '--window "{{ data_interval_start }}..{{ data_interval_end }}"', retries=1
+        "reconcile", 15, f'--window "{INTERVAL_START}..{INTERVAL_END}"', retries=1
     )
 
     (

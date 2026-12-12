@@ -78,7 +78,8 @@ def insert_rows(rows) -> None:
             url,
             data=body,
             method="POST",
-            headers={"Authorization": f"Basic {token}", "X-ClickHouse-User": user},
+            # Только Basic-авторизация: ClickHouse отвечает 403, если логин передан и в Authorization, и в X-ClickHouse-User.
+            headers={"Authorization": f"Basic {token}"},
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=10) as resp:

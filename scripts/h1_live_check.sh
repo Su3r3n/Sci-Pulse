@@ -41,7 +41,7 @@ else
   # ожидание завершения прогона до 40 минут; итог по состоянию последнего прогона
   S=none
   for i in $(seq 1 80); do
-    S=$($C exec -T airflow-scheduler airflow dags list-runs -d scipulse_etl -o json 2>/dev/null | grep -o '"state": *"[a-z_]*"' | head -1 | sed 's/.*"\([a-z_]*\)"$/\1/'); S="${S:-none}"
+    S=$($C exec -T airflow-scheduler airflow dags list-runs scipulse_etl -o json 2>/dev/null | grep -o '"state": *"[a-z_]*"' | head -1 | sed 's/.*"\([a-z_]*\)"$/\1/'); S="${S:-none}"
     case "$S" in success|failed) break;; esac
     sleep 30
   done
