@@ -29,15 +29,25 @@ step 05_py4j_zip          docker run --rm --entrypoint sh scipulse/spark:3.5.3 -
 step 06_grafana_plugin    docker run --rm --network none --entrypoint sh scipulse/grafana:11.3.0 -c 'ls /var/lib/grafana-plugins | grep -qi clickhouse'
 step 07_jmx_in_connect    docker run --rm --entrypoint sh scipulse/debezium-connect:2.7.3-avro -c 'ls /kafka/jmx/jmx_prometheus_javaagent.jar /kafka/jmx/jmx-exporter.yml'
 step 08_up_full           $C --profile core --profile full up -d --wait --wait-timeout 600
+# После `up --wait` dag-processor ещё разбирает файлы: пока DAG нет в базе, `dags unpause` отвечает
+# «No paused DAGs were found» с кодом 0, затем DAG создаётся на паузе и прогон навсегда остаётся queued.
+# Поэтому до шагов 09-13 ждём (до 5 минут), пока все четыре DAG появятся в `airflow dags list`.
+DAGS_RE='scipulse_etl|iceberg_maintenance|backfill_openalex|dlq_replay'
+for i in $(seq 1 30); do
+  n=$($C exec -T airflow-scheduler airflow dags list -o plain 2>/dev/null | grep -c -E "$DAGS_RE")
+  [ "${n:-0}" -ge 4 ] && break
+  sleep 10
+done
 step 09_dag_import_errors bash -c "$C exec -T airflow-scheduler airflow dags list-import-errors | tee /dev/stderr | grep -q 'No data found'"
-step 10_dags_listed       bash -c "$C exec -T airflow-scheduler airflow dags list -o plain | grep -c -E 'scipulse_etl|iceberg_maintenance|backfill_openalex|dlq_replay' | grep -q '^4$'"
+step 10_dags_listed       bash -c "$C exec -T airflow-scheduler airflow dags list -o plain | grep -c -E '$DAGS_RE' | grep -q '^4$'"
 step 11_prometheus_connect bash -c "curl -fsS http://127.0.0.1:9090/api/v1/targets | grep -q '\"job\":\"connect\"'"
 step 12_grafana_rules     bash -c "curl -fsS -u \${GF_SECURITY_ADMIN_USER:-admin}:\${GF_SECURITY_ADMIN_PASSWORD:-admin} http://127.0.0.1:3000/api/v1/provisioning/alert-rules | grep -o '\"title\"' | wc -l | grep -q '^ *6\$'"
 if ! $C ps --status running --services 2>/dev/null | grep -q '^airflow-scheduler$'; then
   echo "airflow-scheduler не запущен: шаги 13-15 пропущены"
   RES+=("FAIL  13_trigger_etl (airflow-scheduler не запущен, шаги 13-15 пропущены)")
 else
-  step 13_trigger_etl     bash -c "$C exec -T airflow-scheduler airflow dags unpause scipulse_etl && $C exec -T airflow-scheduler airflow dags trigger scipulse_etl"
+  # unpause возвращает 0, даже если DAG ещё не в базе: проверяем, что пауза действительно снята, и только потом trigger.
+  step 13_trigger_etl     bash -c "$C exec -T airflow-scheduler airflow dags unpause scipulse_etl && $C exec -T airflow-scheduler airflow dags details scipulse_etl -o plain | grep -E '^is_paused +False' && $C exec -T airflow-scheduler airflow dags trigger scipulse_etl"
   # ожидание завершения прогона до 40 минут; итог по состоянию последнего прогона
   S=none
   for i in $(seq 1 80); do
