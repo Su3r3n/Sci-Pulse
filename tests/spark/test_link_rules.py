@@ -283,9 +283,20 @@ def test_r3_name_in_abstract_only(lr, spark, registry):
     assert rows(out) == [("p2", "scikit-hep/awkward", "R3")]
 
 
-def test_r3_case_insensitive(lr, spark, registry):
-    out = _r3(lr, spark, registry, [paper("p3", title="root histograms", affs=[["cern"]])])
-    assert rows(out) == [("p3", "root-project/root", "R3")]
+def test_r3_case_insensitive_for_mixed_case_name(lr, spark, registry):
+    out = _r3(lr, spark, registry, [paper("p3", title="AWKWARD arrays", affs=[["princeton university"]])])
+    assert rows(out) == [("p3", "scikit-hep/awkward", "R3")]
+
+
+def test_r3_all_caps_name_is_case_sensitive(lr, spark, registry):
+    """H3, решение владельца 2026-12-15: ROOT (только заглавные) не находит «square root», «Root Mean Square»."""
+    out = _r3(lr, spark, registry, [
+        paper("p1", title="Scaling as the square root of the size", affs=[["CERN"]]),
+        paper("p2", title="Reconstruction", abstract="Root Mean Square Error drops", affs=[["CERN"]]),
+        paper("p3", title="root histograms", affs=[["CERN"]]),
+        paper("p4", title="Convertible to ROOT /RooFit", affs=[["cern"]]),
+    ])
+    assert rows(out) == [("p4", "root-project/root", "R3")]
 
 
 def test_r3_root_cause_and_rooted_do_not_match(lr, spark, registry):

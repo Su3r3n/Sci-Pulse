@@ -32,15 +32,9 @@ paper_key,repo_full_name,rule,label,note
 2611.34102,geant4/geant4,R3,1,"предложено Claude: быстрая симуляция как замена транспорта GEANT4, сравнение с ним"
 2611.39772,geant4/geant4,R3,1,предложено Claude: G4HepEm — расширение Geant4
 2612.09145,geant4/geant4,R3,1,предложено Claude: вход симулятора — энерговыделения из Geant4
-10.1007/jhep10(2026)057,root-project/root,R3,0,предложено Claude: root в смысле «square root»
 10.1007/s41781-026-00192-5,root-project/root,R3,1,предложено Claude: стандарт HS3 конвертируется в ROOT/RooFit и обратно; сомнение: RooFit — часть ROOT
-10.1016/j.aop.2026.170771,root-project/root,R3,0,предложено Claude: root в смысле «square root»
 10.1016/j.cpc.2024.109001,root-project/root,R3,1,"предложено Claude: статья о ROOT; офлайн-фикстура, не живые данные"
-10.1038/s42005-026-02697-2,root-project/root,R3,0,предложено Claude: root в смысле «square root»
 10.1103/physrevd.110.012001,root-project/root,R3,1,"предложено Claude: измерение массы top-кварка с ROOT RDataFrame; офлайн-фикстура, не живые данные"
-10.1109/inscit72361.2026.11707220,root-project/root,R3,0,"предложено Claude: Root Mean Square Error, ROOT не упоминается"
-10.1140/epjc/s10052-024-13070-4,root-project/root,R3,0,предложено Claude: root в смысле «square root»
-10.1140/epjc/s10052-025-13902-x,root-project/root,R3,0,предложено Claude: root в смысле «root mean square»
 10.5281/zenodo.4009114,root-project/root,R3,1,"предложено Claude: обзор общего ПО HL-LHC, ROOT среди основных пакетов"
 2612.04268,root-project/root,R3,1,предложено Claude: сборки ROOT на conda-forge
 10.1051/epjconf/202429501001,rucio/rucio,R3,1,"предложено Claude: статья о Rucio; офлайн-фикстура, не живые данные"

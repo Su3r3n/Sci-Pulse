@@ -47,13 +47,24 @@ def _finish(df: DataFrame, rule: str) -> DataFrame:
     )
 
 
+def _word_pattern(t: Column) -> Column:
+    return F.concat(F.lit(r"(?<![\w-])"), F.regexp_replace(t, _REGEX_SPECIAL, r"\\$1"), F.lit(r"(?![\w-])"))
+
+
 def whole_word(text: Column, term: Column) -> Column:
     """term как целое слово в text, без учёта регистра: граница (?<![\\w-])...(?![\\w-]) (project_match.keyword_in_text)."""
     t = F.lower(F.trim(F.coalesce(term, F.lit(""))))
-    pattern = F.concat(
-        F.lit(r"(?<![\w-])"), F.regexp_replace(t, _REGEX_SPECIAL, r"\\$1"), F.lit(r"(?![\w-])")
-    )
-    return (F.length(t) > 0) & F.regexp_like(F.lower(F.coalesce(text, F.lit(""))), pattern)
+    return (F.length(t) > 0) & F.regexp_like(F.lower(F.coalesce(text, F.lit(""))), _word_pattern(t))
+
+
+def name_in_text(text: Column, name: Column) -> Column:
+    """Имя проекта целым словом в text (R3). Имя только из заглавных букв, где их не меньше двух (ROOT, CMSSW), ищется
+    с учётом регистра: без этого ROOT находил «square root» и «Root Mean Square» (H3, 6 из 9 ошибок R3 после
+    переименования ACTS и Combine). Остальные имена (XRootD, Awkward Array, hls4ml) ищутся без учёта регистра."""
+    n = F.trim(F.coalesce(name, F.lit("")))
+    all_caps = (n == F.upper(n)) & (F.length(F.regexp_replace(n, "[^A-Z]", "")) >= 2)
+    exact = (F.length(n) > 0) & F.regexp_like(F.coalesce(text, F.lit("")), _word_pattern(n))
+    return F.when(all_caps, exact).otherwise(whole_word(text, name))
 
 
 def r1_links(papers: DataFrame, repos: DataFrame) -> DataFrame:
@@ -153,7 +164,7 @@ def r2_links(papers: DataFrame, software: DataFrame) -> DataFrame:
 
 
 def r3_links(papers: DataFrame, projects: DataFrame, insts: DataFrame) -> DataFrame:
-    """R3 (0.5): имя проекта целым словом в title+abstract и институт проекта целым словом в аффилиации автора."""
+    """R3 (0.5): имя проекта целым словом в title+abstract (name_in_text) и институт проекта целым словом в аффилиации."""
     pr = projects.select(
         "project_id", F.col("name").alias("project_name"), F.col("repo_full_name").alias("project_repo")
     )
@@ -167,7 +178,7 @@ def r3_links(papers: DataFrame, projects: DataFrame, insts: DataFrame) -> DataFr
     ).filter(F.col("aff").isNotNull())
     found = (
         pa.crossJoin(pr)
-        .filter(whole_word(F.col("haystack"), F.col("project_name")))
+        .filter(name_in_text(F.col("haystack"), F.col("project_name")))
         .join(ins, "project_id")
         .filter(whole_word(F.col("aff"), F.col("institution_name")))
         .withColumn("repo_full_name", F.col("project_repo"))
