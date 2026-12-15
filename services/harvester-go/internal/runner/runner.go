@@ -452,11 +452,24 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		// The stream may have been cut short; the job is not complete, so an unordered cursor stays.
 		return err
 	}
-	if !ordered {
-		if err := r.commitCursor(ctx, src.Name(), scope, acked); err != nil {
-			return err
-		}
+	return r.finishJob(ctx, src.Name(), scope, acked)
+}
+
+// finishJob records a complete job. An unordered cursor becomes final here; an ordered one is saved again,
+// so a pass without new records still counts as a success (last_success_at, the success gauge) and
+// clears last_error left by an earlier failed pass. With no cursor at all (no records ever), only
+// last_error is cleared and the gauge set. Offline mode changes nothing.
+func (r *Runner) finishJob(ctx context.Context, sourceName, scope, acked string) error {
+	if r.cfg.Offline {
+		return nil
 	}
+	if acked != "" {
+		return r.commitCursor(ctx, sourceName, scope, acked)
+	}
+	if err := r.state.ClearError(ctx, sourceName, scope); err != nil {
+		return fmt.Errorf("clear error (%s/%s): %w", sourceName, scope, err)
+	}
+	r.metrics.SetLastSuccess(sourceName, scope, r.cfg.Now())
 	return nil
 }
 

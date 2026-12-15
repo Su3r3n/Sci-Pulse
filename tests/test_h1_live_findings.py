@@ -48,6 +48,15 @@ def test_trigger_checks_unpause_took_effect() -> None:
     assert unpause < check < trigger
 
 
+def test_seeds_registry_after_up_and_before_etl() -> None:
+    """Решение владельца 2026-12-15: скрипт сидит реестр, иначе связывание и витрина влияния пустые."""
+    text = _text()
+    seed = text.index("step 12a_seed_registry")
+    assert text.index("step 08_up_full") < seed < text.index("step 13_trigger_etl")
+    assert "/r/seed_registry.py" in text[seed:seed + 400]
+    assert "echo" not in text[text.index("REG_KEY="):seed], "ключ реестра не печатается"
+
+
 def test_airflow_api_server_has_memory_headroom() -> None:
     """Наблюдаемые 690 MiB должны занимать не больше 75 % mem_limit (как L5 для JVM-сервисов)."""
     yaml = pytest.importorskip("yaml")

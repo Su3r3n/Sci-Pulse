@@ -42,6 +42,12 @@ step 09_dag_import_errors bash -c "$C exec -T airflow-scheduler airflow dags lis
 step 10_dags_listed       bash -c "$C exec -T airflow-scheduler airflow dags list -o plain | grep -c -E '$DAGS_RE' | grep -q '^4$'"
 step 11_prometheus_connect bash -c "curl -fsS http://127.0.0.1:9090/api/v1/targets | grep -q '\"job\":\"connect\"'"
 step 12_grafana_rules     bash -c "curl -fsS -u \${GF_SECURITY_ADMIN_USER:-admin}:\${GF_SECURITY_ADMIN_PASSWORD:-admin} http://127.0.0.1:3000/api/v1/provisioning/alert-rules | grep -o '\"title\"' | wc -l | grep -q '^ *10\$'"
+# Сид реестра (решение владельца 2026-12-15): без проектов link_entities и gold_impact дают 0 строк и горит MartStale.
+# Идемпотентно; Python на хосте не нужен. Ключ берётся из .env и в лог не пишется.
+REG_KEY=$(grep -E '^REGISTRY_API_KEY=' .env 2>/dev/null | tail -1 | cut -d= -f2-)
+step 12a_seed_registry   docker run --rm --network scipulse_scipulse -v "$PWD/reference:/r:ro" \
+  -e SEED_URL=http://registry:8080 -e REGISTRY_API_KEY="${REG_KEY:-scipulse-registry-dev-key-change-me}" \
+  python:3.12-alpine python /r/seed_registry.py
 if ! $C ps --status running --services 2>/dev/null | grep -q '^airflow-scheduler$'; then
   echo "airflow-scheduler не запущен: шаги 13-15 пропущены"
   RES+=("FAIL  13_trigger_etl (airflow-scheduler не запущен, шаги 13-15 пропущены)")

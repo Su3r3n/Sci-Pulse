@@ -34,7 +34,7 @@ const (
 // InspireConfig configures the INSPIRE literature source.
 type InspireConfig struct {
 	BaseURL string // default https://inspirehep.net/api; requests go to {BaseURL}/literature
-	// Query is the general query for jobs without keywords or topics (default "primarch hep-ex").
+	// Query is the general query for jobs without keywords (default "primarch hep-ex").
 	Query    string
 	PageSize int // default 25 (see defaultInspirePageSize)
 	// PoliteDelay is the pause between requests. It is never below 1 s: 0 or a smaller value means 1 s.
@@ -294,11 +294,12 @@ func (s *InspireSource) emitPage(ctx context.Context, page []byte, fetchedAt tim
 	return strings.TrimSpace(resp.Links.Next), nil
 }
 
-// queryFor builds the q parameter: an OR of the job's keywords and topics, or the general query
-// when the job has neither, plus the lower bound on the date of the last acknowledged hit.
+// queryFor builds the q parameter: an OR of the job's keywords, or the general query when the job
+// has none, plus the lower bound on the date of the last acknowledged hit. Topics are not searched:
+// as full-text phrases ("hep-ex", "HEP") they matched ~6000 records a week per project (H3 2026-12-15).
 func (s *InspireSource) queryFor(job Job) string {
 	var terms []string
-	for _, t := range append(append([]string(nil), job.Keywords...), job.Topics...) {
+	for _, t := range job.Keywords {
 		t = strings.TrimSpace(t)
 		if t == "" {
 			continue

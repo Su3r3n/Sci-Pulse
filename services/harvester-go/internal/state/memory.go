@@ -76,6 +76,20 @@ func (m *MemoryStore) RecordError(_ context.Context, source, scope, errMsg strin
 	return nil
 }
 
+func (m *MemoryStore) ClearError(_ context.Context, source, scope string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := cursorKey{source: source, scope: scope}
+	cur, ok := m.cursors[key]
+	if !ok || cur.LastError == nil {
+		return nil
+	}
+	cur.LastError = nil
+	cur.UpdatedAt = time.Now().UTC()
+	m.cursors[key] = cur
+	return nil
+}
+
 func (m *MemoryStore) GetETag(_ context.Context, url string) (ETagEntry, bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

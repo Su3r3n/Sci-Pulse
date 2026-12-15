@@ -22,8 +22,12 @@ const (
 	defaultGitHubBaseURL = "https://api.github.com"
 	githubMaxRetries     = 5
 	githubMaxBody        = 32 << 20
-	githubName           = "github"
-	githubReasonHTTP404  = "http_404" // same code as pipeline.ReasonHTTP404; source must not import pipeline
+	// githubReleasesPerPage is the GitHub maximum page size; a full page means there may be a next one.
+	githubReleasesPerPage = 100
+	// githubMaxReleasePages caps the release pages of one repository (1000 releases) to protect the daily budget.
+	githubMaxReleasePages = 10
+	githubName            = "github"
+	githubReasonHTTP404   = "http_404" // same code as pipeline.ReasonHTTP404; source must not import pipeline
 )
 
 // ETagStore keeps the ETag of a request URL (table http_etags).
@@ -201,27 +205,51 @@ func (s *GitHubSource) fetchOnline(ctx context.Context, job Job, out chan<- RawR
 			return
 		}
 
-		relURL := repoURL + "/releases?per_page=100"
+		if !s.fetchReleases(ctx, out, repoURL, full, now, cursor) {
+			return
+		}
+	}
+}
+
+// releasesPageURL keeps the first page URL as before pagination, so its cached body and ETag stay valid.
+func releasesPageURL(repoURL string, page int) string {
+	u := repoURL + "/releases?per_page=" + strconv.Itoa(githubReleasesPerPage)
+	if page > 1 {
+		u += "&page=" + strconv.Itoa(page)
+	}
+	return u
+}
+
+// fetchReleases walks the release pages of one repository (newest first) until a page is not full,
+// up to githubMaxReleasePages. It returns false when the whole fetch must stop (fatal error sent or
+// context done); a page that is not a JSON array becomes one DLQ record and ends this repository.
+func (s *GitHubSource) fetchReleases(ctx context.Context, out chan<- RawRecord, repoURL, full string, now time.Time, cursor string) bool {
+	for page := 1; page <= githubMaxReleasePages; page++ {
+		relURL := releasesPageURL(repoURL, page)
 		relBody, _, err := s.getCached(ctx, relURL)
 		if err != nil {
 			s.fatal(ctx, out, err)
-			return
+			return false
 		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(relBody, &items); err != nil {
 			rec := RawRecord{Source: githubName, Kind: "release", ID: full, Body: relBody, Fetched: now, Cursor: cursor,
 				ParseError: fmt.Errorf("github releases json decode: %w", err)}
-			if sendRecord(ctx, out, rec) != nil {
-				return
-			}
-			continue
+			return sendRecord(ctx, out, rec) == nil
 		}
 		for _, it := range items {
 			if sendRecord(ctx, out, RawRecord{Source: githubName, Kind: "release", ID: full, Body: it, Fetched: now, Cursor: cursor}) != nil {
-				return
+				return false
 			}
 		}
+		if len(items) < githubReleasesPerPage {
+			return true
+		}
+		if page == githubMaxReleasePages {
+			s.cfg.Logger.Warn("github release pages capped", "repo", full, "pages", githubMaxReleasePages)
+		}
 	}
+	return true
 }
 
 func (s *GitHubSource) fatal(ctx context.Context, out chan<- RawRecord, err error) {

@@ -117,6 +117,21 @@ func (s *PostgresStore) RecordError(ctx context.Context, source, scope, errMsg s
 	return nil
 }
 
+// ClearError resets last_error after a successful pass that had no cursor to save
+// (no records and no earlier cursor). A missing row stays missing.
+func (s *PostgresStore) ClearError(ctx context.Context, source, scope string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE harvest_cursors
+		SET last_error = NULL,
+		    updated_at = now()
+		WHERE source = $1 AND scope = $2 AND last_error IS NOT NULL
+	`, source, scope)
+	if err != nil {
+		return fmt.Errorf("clear error: %w", err)
+	}
+	return nil
+}
+
 // GetETag loads a stored HTTP ETag for url.
 func (s *PostgresStore) GetETag(ctx context.Context, url string) (ETagEntry, bool, error) {
 	var e ETagEntry

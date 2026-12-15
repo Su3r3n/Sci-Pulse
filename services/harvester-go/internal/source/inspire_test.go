@@ -200,7 +200,7 @@ func TestInspireFirstRunUsesInitialLookback(t *testing.T) {
 	}
 }
 
-func TestInspireProjectQueryFromKeywordsAndTopics(t *testing.T) {
+func TestInspireProjectQueryFromKeywordsOnly(t *testing.T) {
 	var gotQ string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQ = r.URL.Query().Get("q")
@@ -208,10 +208,8 @@ func TestInspireProjectQueryFromKeywordsAndTopics(t *testing.T) {
 	}))
 	defer srv.Close()
 	fetchAll(t, newTestInspire(srv.URL+"/api", nil), Job{Project: "root", Keywords: []string{"ROOT"}, Topics: []string{"RNTuple"}, Since: "2026-11-01"})
-	for _, want := range []string{`"ROOT"`, `"RNTuple"`, " or ", "du >= 2026-11-01"} {
-		if !strings.Contains(gotQ, want) {
-			t.Fatalf("q = %q, want it to contain %q", gotQ, want)
-		}
+	if want := `("ROOT") and du >= 2026-11-01`; gotQ != want {
+		t.Fatalf("q = %q, want %q (topics are not searched)", gotQ, want)
 	}
 	if strings.Contains(gotQ, "primarch") {
 		t.Fatalf("project query must not use the default query, q = %q", gotQ)

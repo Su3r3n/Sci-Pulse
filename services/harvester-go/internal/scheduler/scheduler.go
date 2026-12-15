@@ -96,9 +96,22 @@ func projectJob(sourceName string, p registry.Project) source.Job {
 
 func hasSelector(sourceName string, job source.Job) bool {
 	switch sourceName {
-	case "openalex", "inspire":
+	case "openalex":
 		return len(job.Topics)+len(job.Keywords) > 0
+	case "inspire":
+		// INSPIRE searches keywords only (topics as full-text phrases were far too broad, H3 2026-12-15);
+		// a project without keywords would fall back to the general query, so it gets no INSPIRE job.
+		return hasNonBlank(job.Keywords)
 	default:
 		return len(job.Repos) > 0
 	}
+}
+
+func hasNonBlank(values []string) bool {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }

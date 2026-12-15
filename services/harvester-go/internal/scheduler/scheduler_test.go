@@ -40,6 +40,20 @@ func TestBuildOrdersByPriorityAndSkipsPausedAndSelectorless(t *testing.T) {
 	}
 }
 
+// INSPIRE searches keywords only, so a project with topics alone gets no INSPIRE job;
+// OpenAlex still filters by topics.
+func TestBuildInspireNeedsKeywords(t *testing.T) {
+	snap := snapshotFixture()
+	snap.Projects = append(snap.Projects, registry.Project{ID: 6, Slug: "blank", Priority: 2, Status: "active", Keywords: []string{" "}})
+	jobs := Build(snap, []string{"openalex", "inspire"})
+	if got, want := scopesOf(jobs, "inspire"), []string{"default", "alpha"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("inspire scopes: got %v, want %v", got, want)
+	}
+	if got, want := scopesOf(jobs, "openalex"), []string{"default", "alpha", "blank", "dash", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("openalex scopes: got %v, want %v", got, want)
+	}
+}
+
 func TestBuildFillsProjectFields(t *testing.T) {
 	jobs := Build(snapshotFixture(), []string{"openalex", "github"})
 	byScope := map[string]source.Job{}

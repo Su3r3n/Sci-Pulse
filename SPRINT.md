@@ -29,7 +29,7 @@ S4 срез 2: спека docs/plans/wave2-s4-spec-part2.md
 - [x] P6-K1. Связывание R1–R3 (link_rules, link_entities, DQ silver_links) | ревью: accept с замечаниями | исп.: coder-2
 - [x] P6-K2. Gold v1 (impact, trends), защита DROP PARTITION | ревью: return, исправлено в круге 2 | исп.: coder-2
 - [x] P6-T. Тесты, scripts/eval_links.py, шаблон docs/benchmarks/links-precision.md | исп.: tester
-- [h] H3. Разметка ~100 пар (evals/g1/links_labeled.csv), затем scripts/eval_links.py -> precision по правилам
+- [x] H3. Разметка ~100 пар (evals/g1/links_labeled.csv), затем scripts/eval_links.py -> precision по правилам | 2026-12-15: принято владельцем как итог Волны 2 с ограничением: 48 пар вместо ~100, R1 только фикстуры (5/5), R2 кандидатов нет, R3 0.91 (39/43); добор R1/R2 в Волне 3, если появится источник со ссылками на код
 
 S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] P7-K1. backfill_openalex.py, prepare_paper_updates | ревью: accept с замечаниями | исп.: coder-2

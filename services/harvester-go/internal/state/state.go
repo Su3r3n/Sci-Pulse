@@ -33,6 +33,8 @@ type Store interface {
 	GetCursor(ctx context.Context, source, scope string) (Cursor, bool, error)
 	SaveCursor(ctx context.Context, cursor Cursor) error
 	RecordError(ctx context.Context, source, scope, errMsg string) error
+	// ClearError resets last_error of an existing (source, scope) row without touching its cursor.
+	ClearError(ctx context.Context, source, scope string) error
 	GetETag(ctx context.Context, url string) (ETagEntry, bool, error)
 	SaveETag(ctx context.Context, entry ETagEntry) error
 }
