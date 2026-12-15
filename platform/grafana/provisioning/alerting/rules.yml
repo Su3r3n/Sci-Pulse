@@ -257,3 +257,115 @@ groups:
         execErrState: Error
         annotations: {summary: "\u0420\u0430\u0441\u0445\u043e\u0436\u0434\u0435\u043d\u0438\u0435 bronze \u0438 ClickHouse \u0437\u0430 24 \u0447\u0430\u0441\u0430"}
         labels: {severity: warning}
+
+      # TZ 9.2: no successful pass of a source for 2 h. The gauge exists only after a successful online pass, so an offline stand has no series: noData OK.
+      - uid: scipulse-source-stale
+        title: SourceStale
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "time() - harvester_last_success_timestamp_seconds"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [7200]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0418\u0441\u0442\u043e\u0447\u043d\u0438\u043a \u0434\u0430\u0432\u043d\u043e \u043d\u0435 \u0441\u043e\u0431\u0438\u0440\u0430\u043b\u0441\u044f \u0443\u0441\u043f\u0435\u0448\u043d\u043e (\u0431\u043e\u043b\u044c\u0448\u0435 2 \u0447)"}
+        labels: {severity: warning}
+
+      # TZ 9.2: no new messages in raw.papers.* for 6 h. increase() extrapolates, so "equals 0" is checked as < 1.
+      - uid: scipulse-no-new-papers
+        title: NoNewPapers
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "sum(increase(kafka_topic_partition_current_offset{topic=~\"raw\\\\.papers\\\\..*\"}[6h]))"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0417\u0430 6 \u0447 \u0432 raw.papers.* \u043d\u0435 \u043f\u0440\u0438\u0448\u043b\u043e \u043d\u0438 \u043e\u0434\u043d\u043e\u0439 \u0441\u0442\u0430\u0442\u044c\u0438"}
+        labels: {severity: warning}
+
+      # TZ 9.2: a task of the last run of a DAG has status failed (v_etl_last_run).
+      - uid: scipulse-etl-run-failed
+        title: EtlRunFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: table
+              editorType: sql
+              format: 1
+              rawSql: "SELECT count() AS value FROM v_etl_last_run WHERE status='failed'"
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0412 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435 DAG \u0435\u0441\u0442\u044c \u0443\u043f\u0430\u0432\u0448\u0430\u044f \u0437\u0430\u0434\u0430\u0447\u0430"}
+        labels: {severity: warning}

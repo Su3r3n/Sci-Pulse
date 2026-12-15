@@ -4,7 +4,7 @@
 Ветка: claude/upbeat-goodall-bw07ld (правила git проекта: коммит и пуш только по явной команде владельца)
 Полная проверка: на стенде владельца (Ubuntu): docker build airflow и grafana, make nuke && make up-full, ручной запуск DAG scipulse_etl
 
-- [r] C3. Источник INSPIRE | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1
+- [x] C3. Источник INSPIRE | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1 | 2026-12-15: отдельное ревью (optional) не проводилось; проверен живьём в H3: проход за 30 дней valid=1201, найден и исправлен OOM (страница 25)
 - [x] C2. harvester replay-dlq | тип: code | риск: обычный | ревью: required | зависит: C3 | исп.: coder-1
 - [x] C7. JMX-агент Debezium | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1 | 2026-12-15: агент был в образе и отдавал метрику; добавлен алерт CdcDisconnected (7-е правило), проверен живьём
 - [x] M3. accept-row-count только рост | тип: code | риск: данные | ревью: required | зависит: нет | исп.: coder-2
@@ -14,9 +14,9 @@
 - [x] P2c. Образ Airflow, compose, Makefile | тип: code | риск: обычный | ревью: optional | зависит: P2b | исп.: coder-2
 - [x] P4a. Представления CH, гранты, job connect | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-2
 - [x] P4b. Образ Grafana и блок compose | тип: code | риск: обычный | ревью: optional | зависит: P2c | исп.: coder-2
-- [x] P4c. Правила алертов (минимум: 6 из 10) | тип: code | риск: обычный | ревью: optional | зависит: P4a | исп.: coder-2
-- [x] P4d. Дашборд pipeline-health (минимум: 1 из 4) | тип: code | риск: обычный | ревью: optional | зависит: P4a | исп.: coder-2
-- [h] H1. Живая проверка на стенде | тип: human | зависит: P2c, P4d
+- [x] P4c. Правила алертов (минимум: 6 из 10) | тип: code | риск: обычный | ревью: optional | зависит: P4a | исп.: coder-2 | 2026-12-15: добавлены остальные 4 (CdcDisconnected, SourceStale, NoNewPapers, EtlRunFailed), 10 из 10
+- [x] P4d. Дашборд pipeline-health (минимум: 1 из 4) | тип: code | риск: обычный | ревью: optional | зависит: P4a | исп.: coder-2 | 2026-12-15: добавлены research-trends, hep-software-impact, live-activity, 4 из 4
+- [x] H1. Живая проверка на стенде | тип: human | зависит: P2c, P4d | 2026-12-15: скрипт H1 15/15 PASS, DAG scipulse_etl success (Windows-стенд владельца, HANDOFF 0b)
 
 Минимум раунда (решение владельца): C2 круг 2, P2b, P2c, P4a, P4b, P4c (HarvesterDown, ConsumerLagHigh, DlqRateHigh, MartStale, DqFailed, ReconMismatch), P4d только pipeline-health, затем H1. Остальные 4 алерта и 3 дашборда откладываются.
 

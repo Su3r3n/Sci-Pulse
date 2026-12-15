@@ -6,9 +6,14 @@
 ## 0f. Итоги на 2026-12-15: C7 и мелкие правки кода (читать первым, затем 0e, 0d, 0c, 0b, 0a и 0)
 
 - **C7.** JMX-агент уже был в образе `connect` и отдавал `debezium_streaming_connected{server="cdc.registry"} 1`, Prometheus его собирал
-  (job `connect`). Не хватало самого алерта: добавлено правило `CdcDisconnected` (`max(...) < 1`, 5m, noData → Alerting), правил теперь 7,
-  шаг 12 скрипта H1 ждёт 7. На стенде после reload: inactive, health ok.
+  (job `connect`). Не хватало самого алерта: добавлено правило `CdcDisconnected` (`max(...) < 1`, 5m, noData → Alerting), правил стало 7 (после отложенных алертов ниже — 10). На стенде после reload: inactive, health ok.
 - **P7-I1, C2-I1, S3-M2** закрыты (таблица раздела 2).
+- **Отложенные из минимума S3 алерты и дашборды** (решение владельца «делай»): правила `SourceStale` (`time() - harvester_last_success_timestamp_seconds`
+  > 7200, 10m, noData OK: на офлайн-стенде ряда нет, gauge выставляется только после успешного онлайн-прохода), `NoNewPapers`
+  (`sum(increase(kafka_topic_partition_current_offset{topic=~"raw\\.papers\\..*"}[6h]))` < 1; «равно 0» через `< 1`, т.к. `increase` экстраполирует),
+  `EtlRunFailed` (`v_etl_last_run`, status `failed`). Всего 10 правил ТЗ §9.2, шаг 12 скрипта H1 ждёт 10. Дашборды `research-trends`
+  (`dm_research_trends`), `hep-software-impact` (`v_hep_software_impact`), `live-activity` (`dm_live_activity`, `v_repos_current`): все запросы
+  проверены через Grafana под `grafana_ro`, панели открыты в браузере. На офлайн-стенде `NoNewPapers` поднимется, если 6 ч не было прогона DAG.
 - На стенде во время проверки горел `MartStale` по `dm_live_activity` (свежесть 15 мин): живого потока статей нет, harvester офлайн, новые
   сообщения приходят только на прогонах DAG. С правками не связано.
 
@@ -248,7 +253,7 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 | C2-I2 | Идемпотентность повтора `replay-dlq` действует только при том же `--since` (группа включает `--since`); at-least-once при сбое между публикацией и коммитом. Записать в runbook; `--reason` не валидируется в CLI | `docs/runbook.md` (tester), `cmd/harvester/main.go` |
 | P2-I1 | `check_sources:<src>` с `skipped` дублируются при повторе задачи; `GITHUB_TOKEN`, `MINIO_ROOT_PASSWORD`, `HARVESTER_DB_DSN` отдаются и api-server, и dag-processor (нужны только scheduler); Fernet-ключ и JWT-secret по умолчанию публичные (сменить вне dev) | `platform/airflow`, `docker-compose.yml`, coder-2 |
 | Тесты Spark в песочнице | нужны `ICEBERG_JAR`, `PYSPARK_PYTHON` и `PYSPARK_DRIVER_PYTHON` на python из venv, иначе `PYTHON_VERSION_MISMATCH` | среда |
-| Отложено в минимуме | алерты SourceStale, NoNewPapers, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
+| Отложено в минимуме | закрыто 2026-12-15 (HANDOFF 0f): все 10 алертов ТЗ §9.2 и 4 дашборда ТЗ §9.3 (Benchmark — S5-3) | `platform/grafana` |
 | P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
 | P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
 | S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; релизы GitHub только с первой страницы | стенд владельца (H3) |

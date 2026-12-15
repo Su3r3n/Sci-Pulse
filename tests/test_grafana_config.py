@@ -39,10 +39,13 @@ BASELINE_COMMIT = "4d2b878"
 DATASOURCE_UIDS = {"prometheus", "clickhouse"}
 NEW_VIEWS = ("v_etl_last_run", "v_dq_last_run", "v_recon_24h")
 
-# title -> (uid, for в секундах, noDataState); таблица «Алерты»: минимальный набор из 6 правил и CdcDisconnected (C7).
+# title -> (uid, for в секундах, noDataState); таблица «Алерты»: все 10 правил ТЗ §9.2.
 ALERTS = {
     "HarvesterDown": ("scipulse-harvester-down", 300, "Alerting"),
     "CdcDisconnected": ("scipulse-cdc-disconnected", 300, "Alerting"),
+    "SourceStale": ("scipulse-source-stale", 600, "OK"),
+    "NoNewPapers": ("scipulse-no-new-papers", 0, "OK"),
+    "EtlRunFailed": ("scipulse-etl-run-failed", 0, "OK"),
     "ConsumerLagHigh": ("scipulse-consumer-lag-high", 600, "OK"),
     "DlqRateHigh": ("scipulse-dlq-rate-high", 900, "OK"),
     "MartStale": ("scipulse-mart-stale", 0, "OK"),
@@ -199,6 +202,23 @@ def test_cdc_disconnected_rule_uses_jmx_metric():
     assert cond == {"type": "lt", "params": [1]}
 
 
+def _rule_query(title: str) -> tuple:
+    rule = {r.get("title"): r for r in _load_rules()}[title]
+    a = {d["refId"]: d for d in rule["data"]}["A"]
+    cond = {d["refId"]: d for d in rule["data"]}[rule["condition"]]["model"]["conditions"][0]["evaluator"]
+    return a["datasourceUid"], a["model"].get("expr") or a["model"].get("rawSql"), cond
+
+
+def test_deferred_alerts_follow_spec_table():
+    """SourceStale, NoNewPapers, EtlRunFailed: запросы и пороги из таблицы ТЗ §9.2 / спеки round3."""
+    assert _rule_query("SourceStale") == (
+        "prometheus", "time() - harvester_last_success_timestamp_seconds", {"type": "gt", "params": [7200]})
+    assert _rule_query("NoNewPapers") == (
+        "prometheus", 'sum(increase(kafka_topic_partition_current_offset{topic=~"raw\\\\.papers\\\\..*"}[6h]))',
+        {"type": "lt", "params": [1]})
+    assert _rule_query("EtlRunFailed") == ("clickhouse", Q_ETL_RUN_FAILED, {"type": "gt", "params": [0]})
+
+
 def test_dq_failed_rule_counts_only_error_severity():
     rules = {r.get("title"): r for r in _load_rules()}
     sqls = [
@@ -280,6 +300,45 @@ def test_pipeline_health_has_panels_from_spec():
     assert "debezium_streaming_connected" in prom, "no CDC connected panel"
     for obj in ("dm_pipeline_health", "v_mart_freshness", *NEW_VIEWS):
         assert obj in ch, f"no ClickHouse panel reading {obj}"
+
+
+# ТЗ §9.3: дашборд -> объекты ClickHouse, которые он обязан читать (Benchmark появится в S5-3).
+DASHBOARD_SOURCES = {
+    "research-trends": {"dm_research_trends"},
+    "hep-software-impact": {"v_hep_software_impact"},
+    "live-activity": {"dm_live_activity", "v_repos_current"},
+    "pipeline-health": {"dm_pipeline_health", "v_mart_freshness", *NEW_VIEWS},
+}
+
+
+def _load_named_dashboard(name: str) -> dict:
+    path = DASHBOARDS_DIR / f"{name}.json"
+    assert path.is_file(), f"{path} is missing"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", sorted(DASHBOARD_SOURCES))
+def test_dashboard_reads_its_sources_with_granted_objects_only(name):
+    dash = _load_named_dashboard(name)
+    assert dash.get("uid") == f"scipulse-{name}"
+    bad = [(path, ds) for path, ds in _all_datasource_refs(dash)
+           if not isinstance(ds, dict) or _ds_uid(ds) not in DATASOURCE_UIDS]
+    assert not bad, f"datasource must be {{uid: prometheus|clickhouse}}: {bad[:5]}"
+    read = set()
+    for uid, sql in _dashboard_targets(dash):
+        if uid == "clickhouse":
+            read |= _from_objects(sql)
+    assert DASHBOARD_SOURCES[name] <= read, f"{name} does not read {sorted(DASHBOARD_SOURCES[name] - read)}"
+    missing = read - _grafana_ro_grants()
+    assert not missing, f"no grafana_ro grant for {sorted(missing)}"
+
+
+def test_panel_ids_unique_and_targets_have_queries():
+    for name in DASHBOARD_SOURCES:
+        dash = _load_named_dashboard(name)
+        ids = [p.get("id") for p in _iter_panels(dash.get("panels"))]
+        assert len(ids) == len(set(ids)), f"{name}: duplicate panel ids {ids}"
+        assert all(text.strip() for _, text in _dashboard_targets(dash)), f"{name}: empty query"
 
 
 def test_dashboards_provider_yaml_valid():
