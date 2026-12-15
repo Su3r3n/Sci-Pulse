@@ -5,7 +5,7 @@
 
 ## 1. Вход: формат снапшота и параметры
 
-- Формат как в CC0-снапшоте `s3://openalex/data/works/updated_date=YYYY-MM-DD/part_NNN.gz`: gzip JSON Lines, одна строка = один объект Work. Джоба читает рекурсивно `**/*.gz` и `**/*.jsonl` (несжатый, для фикстур) **[А]**; прочие файлы (`manifest`) игнорирует.
+- Формат как в CC0-снапшоте `s3://openalex/data/works/updated_date=YYYY-MM-DD/part_NNN.gz` (с 2026 года путь `data/jsonl/works/updated_date=…/part_NNNN.gz`, формат тот же; H4): gzip JSON Lines, одна строка = один объект Work. Джоба читает рекурсивно `**/*.gz` и `**/*.jsonl` (несжатый, для фикстур) **[А]**; прочие файлы (`manifest`) игнорирует.
 - Нужные поля Work (как в `mapper.go: openAlexWork`): `id, doi, ids.doi, ids.arxiv, title, abstract_inverted_index, publication_date, updated_date, cited_by_count, authorships[].author.{display_name,orcid}, authorships[].institutions[].display_name, authorships[].raw_affiliation_strings, topics[].{id,display_name}, primary_topic.id, concepts[].{id,display_name}, primary_location.{landing_page_url,pdf_url}, locations[], open_access.oa_url`.
 - Корень: `BACKFILL_ROOT` (по умолчанию `/opt/airflow/data/backfill`; на хосте `data/backfill/`, в `.gitignore`). `--snapshot-path` относителен корню или абсолютен, но после `resolve()` обязан лежать внутри корня, иначе exit 2 **[А]**.
 - `--filter`: тот же синтаксис, что у harvester (`openalex.go:419`, `topics.id:T…|T…`): клаузы через `,` (И), значения через `|` (ИЛИ). Поля: `topics.id` (любой из `topics[].id`), `primary_topic.id`, `concepts.id` (любой из `concepts[].id`). Id сравниваются после среза `https://openalex.org/` и `upper()`. Пустой фильтр или неизвестное поле: exit 2 **[А]**. Конкретные id для «hep-ex» в коде **не зашиваются**: в OpenAlex нет категорий arXiv (вопрос В1).
@@ -93,3 +93,7 @@ CLI: `backfill_openalex.py --snapshot-path P --filter F [--month YYYY-MM] [--che
 - **В2.** «Один месяц» — это месяц `publication_date` или партиции снапшота `updated_date=` за месяц? Какой именно месяц?
 - **В3.** Как срез попадает в `data/backfill/`: владелец скачивает сам (`aws s3 cp --no-sign-request`, команда в runbook), или нужен скрипт скачивания с фильтром в P7? Партиции `updated_date` за месяц без фильтра могут быть заметно больше 1–2 ГБ.
 - **В4.** Подходит ли параметр `approved_by` для прохождения `row_count_change` после бэкфилла, или DQ для этого DAG нужно настроить иначе?
+
+**Ответы владельца (H4, 2026-12-15):** В1 — `topics.id:T10048`. В2 — месяц `publication_date` 2026-11, но в снапшоте 2026-10-14 работ
+ноября нет, а месяц партиций весит 185-325 ГБ; поэтому срез — два файла последней партиции `updated_date=2026-10-14` (1,3 ГБ) без
+фильтра месяца. В3 — скачивание вручную по runbook («Бэкфилл OpenAlex»). В4 — да, `approved_by` в первом прогоне.

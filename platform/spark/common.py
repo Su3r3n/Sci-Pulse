@@ -316,6 +316,11 @@ def ch_insert_json(table: str, rows: list) -> int:
 
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
+# Нижняя граница месяца в витринах: колонка month в ClickHouse типа Date (1970-01-01..2149-06-06), и JDBC-запись
+# более раннего месяца падает («Date(-365) should be between 0 and 65535»). В silver есть статьи с 1950 года
+# (thresholds.yaml); в витрины они не попадают (H4, бэкфилл OpenAlex, 2026-12-15).
+MART_MIN_DATE = "1970-01-01"
+
 
 def parse_months(value: str):
     """argparse type for --months: 'all' -> None, otherwise a list of 'YYYY-MM' (ArgumentTypeError -> exit code 2)."""

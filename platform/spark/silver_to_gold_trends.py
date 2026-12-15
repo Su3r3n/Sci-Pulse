@@ -4,7 +4,9 @@ import argparse
 
 from pyspark.sql import DataFrame, functions as F
 
-from common import ch_http_exec, ch_jdbc_props, ch_jdbc_url, ch_replace_months, ensure_tables, get_spark, parse_months
+from common import (
+    MART_MIN_DATE, ch_http_exec, ch_jdbc_props, ch_jdbc_url, ch_replace_months, ensure_tables, get_spark, parse_months,
+)
 from link_rules import THRESHOLD
 
 
@@ -12,6 +14,7 @@ def build_trends(papers: DataFrame, links: DataFrame) -> DataFrame:
     """[month, topic_l1, topic_l2, papers, avg_citations, papers_with_code] без updated_at.
 
     papers_with_code: статьи группы хотя бы с одной связью confidence >= 0.7 (semi-join по paper_key).
+    Статьи раньше MART_MIN_DATE не входят: месяц до 1970 не помещается в Date ClickHouse.
     """
     linked = (
         links.filter(F.col("confidence") >= THRESHOLD)
@@ -20,7 +23,9 @@ def build_trends(papers: DataFrame, links: DataFrame) -> DataFrame:
         .withColumn("_linked", F.lit(1))
     )
     return (
-        papers.filter(F.col("published_at").isNotNull())
+        papers.filter(
+            F.col("published_at").isNotNull() & (F.col("published_at") >= F.lit(MART_MIN_DATE).cast("timestamp"))
+        )
         .join(linked, "paper_key", "left")
         .withColumn("month", F.to_date(F.date_trunc("month", F.col("published_at"))))
         .withColumn("topic_l1", F.coalesce(F.col("topic_l1"), F.lit("Other")))

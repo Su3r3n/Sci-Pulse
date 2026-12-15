@@ -9,7 +9,17 @@ import argparse
 
 from pyspark.sql import DataFrame, functions as F
 
-from common import ch_http_exec, ch_insert_json, ch_jdbc_props, ch_jdbc_url, ch_replace_months, ensure_tables, get_spark, parse_months
+from common import (
+    MART_MIN_DATE,
+    ch_http_exec,
+    ch_insert_json,
+    ch_jdbc_props,
+    ch_jdbc_url,
+    ch_replace_months,
+    ensure_tables,
+    get_spark,
+    parse_months,
+)
 from link_entities import REPOS_QUERY
 from link_rules import THRESHOLD, whole_word
 
@@ -41,7 +51,10 @@ def build_impact(
         .distinct()
     )
     pp = (
-        papers.filter(F.col("published_at").isNotNull())
+        # Месяц до 1970 не помещается в Date ClickHouse (common.MART_MIN_DATE).
+        papers.filter(
+            F.col("published_at").isNotNull() & (F.col("published_at") >= F.lit(MART_MIN_DATE).cast("timestamp"))
+        )
         .select(
             "paper_key",
             _month(F.col("published_at")).alias("month"),

@@ -45,6 +45,23 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
    - Если команда упала после удаления часа, повторить `--repair` для того же часа: stage сохраняется.
 3. Повторная сверка окна: `S /opt/spark/jobs/reconcile.py --window 'S..E'`, статус часа должен стать `ok`.
 
+## Бэкфилл OpenAlex из снапшота
+
+Снапшот CC0 обновляется раз в квартал, без ключа: `https://openalex.s3.amazonaws.com/` (с 2026 года works лежат в
+`data/jsonl/works/updated_date=YYYY-MM-DD/part_NNNN.gz`, список файлов с размерами в `data/jsonl/works/manifest.json`;
+старая раскладка `data/works/` заморожена в `legacy-data/`). Весь снапшот works около 675 ГБ, партиции за месяц 185-325 ГБ,
+один файл около 660 МБ и 315 тыс. работ. Фильтра по теме при скачивании нет: качаются файлы целиком, тема отбирается джобой.
+
+1. Скачать нужные файлы в `data/backfill/<срез>/` (папка в `.gitignore`, в контейнере `/opt/airflow/data/backfill`, только чтение):
+   `curl -sS --fail -o data/backfill/<срез>/updated_date=<дата>/part_0000.gz https://openalex.s3.amazonaws.com/data/jsonl/works/updated_date=<дата>/part_0000.gz`.
+2. Запустить DAG `backfill_openalex` с параметрами `snapshot_path=<срез>`, `filter` (например `topics.id:T10048`, тема
+   «Particle physics theoretical and experimental studies»), `month` (`YYYY-MM` по `publication_date` или пусто) и `approved_by`,
+   если новый объём silver выходит за порог `row_count_change` (раздел 1, п. 3).
+3. Повторный запуск с теми же параметрами должен дать `written=0` и не изменить контрольные суммы:
+   silver: `steps.sh backfill_openalex --checksum-only` (с теми же `SNAPSHOT_PATH`, `FILTER` в env), печатает `checksum=<count>:<xor>`;
+   витрина: `SELECT count(), groupBitXor(cityHash64(month, topic_l1, topic_l2, papers, avg_citations, papers_with_code)) FROM scipulse.dm_research_trends`.
+4. Статьи раньше 1970 года остаются в silver, но в витрины не попадают: `month` в ClickHouse типа `Date` (`common.MART_MIN_DATE`).
+
 ## Пересоздание озера (Iceberg) и checkpoint bronze
 
 `bronze_ingest` хранит свою позицию в Kafka в checkpoint: по умолчанию `s3a://warehouse/_checkpoints/bronze` (переменная `BRONZE_CHECKPOINT`).

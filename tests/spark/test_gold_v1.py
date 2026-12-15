@@ -196,3 +196,19 @@ def test_trends_deterministic(trends_mod, inputs):
     a = trends_mod.build_trends(inputs["papers"], inputs["links"])
     b = trends_mod.build_trends(inputs["papers"], inputs["links"])
     assert _rows_without_updated_at(a) == _rows_without_updated_at(b)
+
+
+def test_marts_skip_months_before_1970(impact_mod, trends_mod, spark):
+    """H4: month в ClickHouse типа Date (с 1970-01-01); статьи 1950-1969 есть в silver, в витрины не идут."""
+    papers = spark.createDataFrame([
+        _p("C1", T(1962, 3, 1), 9, [["CERN"]]),
+        _p("C2", T(1969, 12, 31, 23, 59), 9, [["CERN"]]),
+        _p("C3", T(1970, 1, 1), 2, [["CERN"]]),
+    ], PAPERS)
+    links = spark.createDataFrame([(k, "a/b", "R1", 0.9, "e", None) for k in ("C1", "C2", "C3")], LINKS)
+    trends = {str(r["month"])[:7]: int(r["papers"]) for r in trends_mod.build_trends(papers, links).collect()}
+    assert trends == {"1970-01": 1}
+    impact = _impact_dict(impact_mod.build_impact(
+        papers, links, spark.createDataFrame([("a/b", "ab")], REPO_SLUGS), spark.createDataFrame([], RELEASES),
+        spark.createDataFrame([], EVENTS), spark.createDataFrame([("CERN", "CERN")], INSTS_ALL)))
+    assert {k[1]: v[0] for k, v in impact.items()} == {"1970-01": 1}

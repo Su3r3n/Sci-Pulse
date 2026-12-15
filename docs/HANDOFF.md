@@ -1,9 +1,35 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живые проверки H1 и H2 пройдены, H3 в процессе, дальше H4)
+# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живые проверки H1, H2 и H4 пройдены, H3 размечена)
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
-## 0d. Итоги на 2026-12-15: H3 в процессе (читать первым, затем 0c, 0b, 0a и 0)
+## 0e. Итоги на 2026-12-15: H4 закрыта (читать первым, затем 0d, 0c, 0b, 0a и 0)
+
+Цель H4: срез снапшота OpenAlex (hep-ex), двойной прогон DAG `backfill_openalex`, сверка контрольных сумм.
+
+Решения владельца (вопросы В1-В4 спеки part3): тема `topics.id:T10048` («Particle physics theoretical and experimental studies»),
+`approved_by=beish` в первом прогоне. Месяц 2026-11 взять нельзя: снапшот выпущен 2026-10-14 (работ ноября в нём нет), с 2026 года
+works лежат в `data/jsonl/works/` (старая раскладка `data/works/` заморожена), а партиции `updated_date` за месяц весят 185-325 ГБ
+(весь снапшот 675 ГБ, на F: свободно 144 ГБ). Поэтому срез — два настоящих файла последней партиции
+`updated_date=2026-10-14/part_0000.gz, part_0001.gz` (1,3 ГБ, 630 612 работ) в `data/backfill/openalex-2026-10-14/`, без фильтра месяца.
+Команды в runbook, раздел «Бэкфилл OpenAlex».
+
+Результат:
+1. Прогон 1 (`approved_by=beish`): `files=2 lines=630612 bad=0 filtered_out=626822 invalid=50 candidates=3740 written=3740`;
+   `dq_silver` 30 проверок без ошибок, `row_count_change` 6795 → 10529 (+55%) подтверждён. **`gold_trends` упал:** в ClickHouse `month`
+   типа `Date` (с 1970-01-01), а в silver теперь статьи HEP 1950-1960-х (окно DQ с 1950) — JDBC: «Date(-365) should be between 0 and 65535».
+   Исправлено: витрины trends и impact не берут статьи раньше `common.MART_MIN_DATE = 1970-01-01` (в silver они остаются), тест
+   `test_marts_skip_months_before_1970`. `gold_trends` дозапущен вручную: 1010 строк.
+2. Контрольные суммы после прогона 1: silver `checksum=10529:3211418518713715638`, `dm_research_trends`
+   `count, groupBitXor(cityHash64(...)) = 1010:2877624048834036250`.
+3. Прогон 2 (те же параметры, без `approved_by`): DAG success, `candidates=3740 written=0`, `row_count_change` 0%,
+   **обе суммы совпали**. Идемпотентность бэкфилла подтверждена живьём (P7-live).
+4. `scipulse_etl` после бэкфилла: success, `enrich_projects` 10529, `link_entities` 48 (R1 5 из фикстур, R3 43, +5 новых R3 без
+   разметки), gold_impact 106. Для H3 OpenAlex почти ничего не добавил: ссылок на GitHub в аннотациях нет, R1/R2 по-прежнему из фикстур.
+
+Открыто: 5 новых кандидатов R3 не размечены; R1/R2 для H3 нужны другие источники (полные тексты, Zenodo со ссылками на статьи).
+
+## 0d. Итоги на 2026-12-15: H3 в процессе
 
 Цель H3: ~100 пар статья-репозиторий (по 20+ на правило R1-R3) из `paper_repo_links ∪ _review`, разметка 1/0, затем `scripts/eval_links.py`.
 С реестром из 3 проектов без институтов кандидатов было 4 (все R1 из офлайн-фикстур), R3 не срабатывал вовсе (институтов 0).
@@ -216,7 +242,7 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 | S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; релизы GitHub только с первой страницы | стенд владельца (H3) |
 | P7-I1 | `backfill_openalex.py`: пустой `--snapshot-path ""` разрешается в сам корень `BACKFILL_ROOT` и джоба обходит всю папку (из DAG недостижимо, через `steps.sh` возможно) — отклонять с кодом 2 | `platform/spark/backfill_openalex.py`, coder-2 |
 | P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
-| P7-live | не проверено живьём: снапшот OpenAlex (идентификаторы hep-ex в `topics.id` / `primary_topic.id` / `concepts.id`, месяц по `publication_date` или `updated_date`), двойной прогон на Iceberg, сумма в `dm_research_trends`, `row_count_change` после бэкфилла (параметр `approved_by`) | стенд владельца (H4) |
+| P7-live | проверено в H4 (HANDOFF 0e): настоящий снапшот (`data/jsonl/works/`), фильтр `topics.id:T10048`, двойной прогон: `written=0`, суммы silver и `dm_research_trends` равны, `approved_by` работает. Найден и исправлен месяц до 1970 в витринах | — |
 | Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
 
 **Не проверено живьём (нужен стенд владельца):** `CatchUp` на настоящей компактной теме, блокировки на реальном Postgres с шестью источниками,

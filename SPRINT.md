@@ -35,4 +35,4 @@ S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] P7-K1. backfill_openalex.py, prepare_paper_updates | ревью: accept с замечаниями | исп.: coder-2
 - [x] P7-K2. DAG backfill_openalex, steps.sh, том data/backfill | ревью: accept | исп.: coder-2
 - [x] P7-T. Фикстуры tests/fixtures/backfill, тесты | исп.: tester
-- [h] H4. Скачать срез снапшота OpenAlex (один месяц, hep-ex), двойной прогон backfill_openalex, сверка контрольной суммы на стенде
+- [x] H4. Скачать срез снапшота OpenAlex (один месяц, hep-ex), двойной прогон backfill_openalex, сверка контрольной суммы на стенде | 2026-12-15: срез 2 файла партиции 2026-10-14, 3740 работ T10048, повтор written=0, суммы silver и trends равны; найден и исправлен месяц до 1970 в витринах (HANDOFF 0e)
