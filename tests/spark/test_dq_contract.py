@@ -56,7 +56,7 @@ def broken_rows():
     rows = clean_rows()
     rows.append(paper("bad-doi-0005", "doi:10.5555/x5", "Bad DOI", datetime(2020, 1, 1), 1))       # pattern:doi
     rows.append(paper("10.5555/neg-0006", "10.5555/neg-0006", "Negative", datetime(2021, 1, 1), -4))  # cited >= 0
-    rows.append(paper("10.5555/old-0007", "10.5555/old-0007", "Too old", datetime(1985, 5, 5), 2))   # < 1990-01-01
+    rows.append(paper("10.5555/old-0007", "10.5555/old-0007", "Too old", datetime(1945, 5, 5), 2))   # < 1950-01-01
     return rows
 
 
@@ -104,7 +104,7 @@ def test_broken_fixture_has_exactly_three_violations(spark, broken_df, threshold
 
 
 def test_thresholds_file_has_silver_keys(thresholds):
-    assert str(thresholds["silver_papers"]["published_at_min"]) == "1990-01-01"
+    assert str(thresholds["silver_papers"]["published_at_min"]) == "1950-01-01"
     assert float(thresholds["silver_papers"]["row_count_max_change_pct"]) > 0
 
 

@@ -17,7 +17,7 @@
 Принят **Great Expectations поверх PySpark (`platform/dq/dq_run.py`)** с вынесением порогов в конфигурационный файл `platform/dq/thresholds.yaml` (Решение Р-3):
 
 1. **Наборы проверок (Suites):**
-   - `silver_papers` (`error`): `source_id`, `title`, `published_at` NOT NULL; уникальность `paper_key` по всей таблице; диапазон `published_at` от `1990-01-01` до `now + 1 day`; формат DOI `^10\.\d{4,9}/\S+$`; `cited_by_count >= 0`; отклонение числа строк за запуск в пределах порога из `thresholds.yaml`.
+   - `silver_papers` (`error`): `source_id`, `title`, `published_at` NOT NULL; уникальность `paper_key` по всей таблице; диапазон `published_at` от `1950-01-01` (ТЗ: `1990-01-01`; решение владельца 2026-12-15 из-за исторических записей INSPIRE) до `now + 1 day`; формат DOI `^10\.\d{4,9}/\S+$`; `cited_by_count >= 0`; отклонение числа строк за запуск в пределах порога из `thresholds.yaml`.
    - `silver_links` (`error`): `confidence` в `[0, 1]`; `rule IN ('R1', 'R2', 'R3')`; ссылочная целостность `paper_key` относительно `silver.papers`; формат `repo_full_name` (`owner/name`).
    - `silver_code` (`error`): уникальность `repo_full_name`; непустой `tag` у релизов; дата релиза не в будущем.
    - `gold_post` (`warn`): `papers > 0` за последний закрытый месяц; равенство суммы `papers` в `dm_research_trends` и числа работ в `silver.papers` за тот же месяц.
