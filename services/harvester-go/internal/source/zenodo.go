@@ -19,16 +19,19 @@ import (
 
 const (
 	defaultZenodoBaseURL  = "https://zenodo.org/api"
-	defaultZenodoPageSize = 100
-	minZenodoPoliteDelay  = time.Second
-	zenodoMaxRetries      = 5
-	zenodoName            = "zenodo"
+	defaultZenodoPageSize = 25
+	// maxZenodoPageSize: anonymous Zenodo requests reject size > 25 with HTTP 400
+	// ("Page size cannot be greater than 25"); the harvester sends no Zenodo token.
+	maxZenodoPageSize    = 25
+	minZenodoPoliteDelay = time.Second
+	zenodoMaxRetries     = 5
+	zenodoName           = "zenodo"
 )
 
 // ZenodoConfig configures the Zenodo records source.
 type ZenodoConfig struct {
 	BaseURL  string // default https://zenodo.org/api; requests go to {BaseURL}/records
-	PageSize int    // default 100
+	PageSize int    // default 25, never above 25 (anonymous API limit)
 	// PoliteDelay is the pause between requests. It is never below 1 s.
 	PoliteDelay time.Duration
 	Offline     bool
@@ -53,6 +56,9 @@ func NewZenodoSource(cfg ZenodoConfig) *ZenodoSource {
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 	if cfg.PageSize <= 0 {
 		cfg.PageSize = defaultZenodoPageSize
+	}
+	if cfg.PageSize > maxZenodoPageSize {
+		cfg.PageSize = maxZenodoPageSize
 	}
 	if cfg.PoliteDelay < minZenodoPoliteDelay {
 		cfg.PoliteDelay = minZenodoPoliteDelay

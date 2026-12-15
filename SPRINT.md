@@ -23,7 +23,7 @@
 S4 срез 1 (без Docker): спека docs/plans/wave2-s4-spec-part1.md
 - [x] K1. C4 GitHub + C5 Zenodo + обобщение sink (Go) | ревью: accept с замечаниями, ETag после Put исправлен | исп.: coder-1
 - [x] K2. P5 avro_router, code_silver, DQ silver_code (Spark) | ревью: accept с замечаниями, порог пропущенных кадров добавлен | исп.: coder-2
-- [h] H2. Живая проверка S4 на стенде: запись настоящих ответов GitHub и Zenodo, прогон bronze_to_silver по новым топикам
+- [x] H2. Живая проверка S4 на стенде: запись настоящих ответов GitHub и Zenodo, прогон bronze_to_silver по новым топикам | 2026-12-15: DAG success, найден и исправлен предел size=25 у Zenodo (HANDOFF 0c)
 
 S4 срез 2: спека docs/plans/wave2-s4-spec-part2.md
 - [x] P6-K1. Связывание R1–R3 (link_rules, link_entities, DQ silver_links) | ревью: accept с замечаниями | исп.: coder-2

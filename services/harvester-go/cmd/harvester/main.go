@@ -76,7 +76,7 @@ type appConfig struct {
 	GitHubDailyBudget int     `env:"GITHUB_DAILY_BUDGET" default:"0"` // 0: no cap
 
 	ZenodoBaseURL     string        `env:"ZENODO_BASE_URL" default:"https://zenodo.org/api"`
-	ZenodoPageSize    int           `env:"ZENODO_PAGE_SIZE" default:"100"`
+	ZenodoPageSize    int           `env:"ZENODO_PAGE_SIZE" default:"25"`    // never above 25: anonymous Zenodo API limit
 	ZenodoPoliteDelay time.Duration `env:"ZENODO_POLITE_DELAY" default:"1s"` // never below 1s
 }
 

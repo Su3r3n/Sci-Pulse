@@ -1,7 +1,33 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живая проверка H1 пройдена, дальше H2–H4)
+# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живые проверки H1 и H2 пройдены, дальше H3–H4)
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
+
+## 0c. Итоги на 2026-12-15: H2 закрыта (читать первым, затем 0b, 0a и 0)
+
+Тот же стенд (Windows). Живой сбор разовым контейнером, демон harvester (офлайн) не трогали:
+`docker compose --profile core run --rm --no-deps -T harvester run --once --sources github,zenodo`. `GITHUB_TOKEN` в `.env` пуст:
+для 3 репозиториев реестра (6 запросов) хватает анонимного лимита 60/ч; для ежедневного сбора по большому реестру токен нужен.
+
+**Найдено и исправлено:** анонимный Zenodo на `size>25` отвечает 400 («Page size cannot be greater than 25»), а по спеке было 100;
+первый проход упал. Теперь `ZENODO_PAGE_SIZE` по умолчанию 25 и выше 25 не поднимается (`internal/source/zenodo.go`, `cmd/harvester/main.go`),
+тест `internal/source/zenodo_page_size_test.go`, спека `wave2-s4-spec-part1.md` и `docs/sources.md` обновлены. Образ harvester пересобран
+(работающий демон на старом образе до пересоздания контейнера).
+
+**Результат после правки:** проход `valid=223` (3 `RepoSnapshot`, 219 `Release`, 1 `SoftwareRecord`), `dlq.code` пуст; subjects в Schema Registry
+по контракту (`raw.code.github-org.scipulse.v1.RepoSnapshot`/`.Release`, `raw.code.zenodo-value`, `dlq.code-value`). DAG `scipulse_etl` success
+(11/11): `bronze_ingest` и `bronze_to_silver` 453 строки (444 GitHub за два прохода, 1 Zenodo, 8 статей), `avro_skipped=0`; DQ `silver_code`
+и `silver_links` без провалов (30 проверок); `gold_impact` 105 строк, `DROP PARTITION` в gold v1 отработал (61 партиция). Сумма релизов в
+`dm_hep_software_impact` совпала с ответом API до единицы: root 67, rucio 100, xrootd 52. Форма Zenodo совпала с контрактом:
+`related_identifiers[]` с полями `identifier`, `relation`, `scheme`, `resource_type`.
+
+**Найдено, не исправлено (решение владельца):**
+1. Zenodo отвечает 3–30 с, один раз 504 через 60 с; таймаут клиента 45 с, повторы только на 429/503, поэтому медленный ответ или 504
+   роняет весь проход `zenodo`. Вариант: повторять 502/504 и таймауты с паузой (`internal/source/zenodo.go`, `getWithRetry`).
+2. Релизы GitHub берутся только с первой страницы (`per_page=100`, допущение [А] спеки): у rucio ровно 100, старые релизы в витрину не попадают.
+3. У rucio и xrootd в Zenodo нет записей со ссылкой на их GitHub (данные такие, запрос верный); у ROOT одна запись (`isDerivedFrom`).
+
+Следующее: H3 (разметка ~100 пар, `scripts/eval_links.py`), H4 (срез OpenAlex, двойной прогон `backfill_openalex`).
 
 ## 0b. Итоги на 2026-12-15: H1 закрыта на Windows (читать первым, затем 0a и 0)
 
@@ -133,7 +159,7 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 | Отложено в минимуме | алерты SourceStale, NoNewPapers, CdcDisconnected, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
 | P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
 | P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
-| S4-live | не проверено живьём: GitHub и Zenodo API (`related.identifier`, поле `relation`), Schema Registry, `bronze_to_silver` по новым топикам, запросы к CH и `DROP PARTITION` в gold v1, `groupBitXor(cityHash64(...))` | стенд владельца (H2, H3) |
+| S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; повторы Zenodo на 504 и таймаутах; релизы GitHub только с первой страницы | стенд владельца (H3) |
 | P7-I1 | `backfill_openalex.py`: пустой `--snapshot-path ""` разрешается в сам корень `BACKFILL_ROOT` и джоба обходит всю папку (из DAG недостижимо, через `steps.sh` возможно) — отклонять с кодом 2 | `platform/spark/backfill_openalex.py`, coder-2 |
 | P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
 | P7-live | не проверено живьём: снапшот OpenAlex (идентификаторы hep-ex в `topics.id` / `primary_topic.id` / `concepts.id`, месяц по `publication_date` или `updated_date`), двойной прогон на Iceberg, сумма в `dm_research_trends`, `row_count_change` после бэкфилла (параметр `approved_by`) | стенд владельца (H4) |

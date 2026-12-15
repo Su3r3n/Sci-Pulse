@@ -41,7 +41,7 @@
 - Офлайн: файлы `data/cache/github/NN_*.json`, тело ответа как есть, тип определяется по содержимому. JSON-массив — релизы. Объект с `full_name` — репозиторий. Объект с `message:"Not Found"` — `http_404` с пустым `ID`. Всё остальное и нечитаемое — `ParseError` (`parse_error`).
 - Env: `GITHUB_BASE_URL` (`https://api.github.com`), `GITHUB_TOKEN`, `GITHUB_RATE_LIMIT` (1), `GITHUB_DAILY_BUDGET` (0, без потолка).
 
-**source/zenodo.go**: `GET {ZENODO_BASE_URL=https://zenodo.org/api}/records?q=<q>&size=<ZENODO_PAGE_SIZE=100>&sort=mostrecent`, страницы идут по `links.next`.
+**source/zenodo.go**: `GET {ZENODO_BASE_URL=https://zenodo.org/api}/records?q=<q>&size=<ZENODO_PAGE_SIZE=25, не больше 25: анонимный Zenodo на size>25 отвечает 400 (H2, 2026-12-15)>&sort=mostrecent`, страницы идут по `links.next`.
 - Запрос для каждого репозитория: `q=related.identifier:"https://github.com/<full>"` (синтаксис проверить на живом API **[А]**). При наличии курсора добавляется ` AND updated:[<Since> TO *]`. Пустой `Repos` онлайн — без запросов.
 - Темп `ZENODO_POLITE_DELAY` (1 с, меньше нельзя), повторы 429/503 как у INSPIRE. `RawRecord`: один hit, `ID = doi`, `Cursor = hit.updated`, `Kind = "record"`.
 - Офлайн: `data/cache/zenodo/NN_*.json` — страница поиска как есть, нечитаемая страница даёт одну запись с `ParseError`.
