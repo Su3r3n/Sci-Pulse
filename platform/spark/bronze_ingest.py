@@ -58,6 +58,9 @@ def main() -> None:
         query = writer.trigger(processingTime="10 seconds").toTable("lake.bronze.raw_events")
 
     query.awaitTermination()
+    # rows_out = rows read from Kafka in this run (the availableNow batch); the continuous mode never gets here.
+    rows_out = sum(int(p.get("numInputRows") or 0) for p in (query.recentProgress or []))
+    print(f"rows_out={rows_out}")
     spark.stop()
 
 

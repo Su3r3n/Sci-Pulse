@@ -45,6 +45,14 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
    - Если команда упала после удаления часа, повторить `--repair` для того же часа: stage сохраняется.
 3. Повторная сверка окна: `S /opt/spark/jobs/reconcile.py --window 'S..E'`, статус часа должен стать `ok`.
 
+## Пересоздание озера (Iceberg) и checkpoint bronze
+
+`bronze_ingest` хранит свою позицию в Kafka в checkpoint: по умолчанию `s3a://warehouse/_checkpoints/bronze` (переменная `BRONZE_CHECKPOINT`).
+Если таблицы озера пересоздали (например, очистили бакет `warehouse` или удалили таблицы), а checkpoint остался, `bronze_ingest`
+молча пропустит все старые сообщения: он считает их уже прочитанными, а `rows_out` будет 0. Симптом: темы Kafka полны, а в bronze пусто
+или не хватает строк. Лечение: вместе с таблицами удалить и checkpoint bronze (`_checkpoints/bronze` в бакете `warehouse`), затем запустить
+`bronze_ingest` заново. Слой интеграционных тестов (`tests/integration/`) при сбросе озера (`IT_RESET_LAKE=1`) делает это сам.
+
 ## Перенос старого живого кэша
 
 После Волны 1 онлайн-сбор писал ответы API в `data/cache/<src>/<sha256>.json.gz`, рядом с фикстурами

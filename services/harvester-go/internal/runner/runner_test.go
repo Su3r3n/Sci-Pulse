@@ -281,6 +281,47 @@ func TestOrderedSourceCommitsCursorAfterEveryAckedBatch(t *testing.T) {
 	}
 }
 
+func validCounterSum(t *testing.T, reg *prometheus.Registry) int64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "harvester_valid_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			sum += m.GetCounter().GetValue()
+		}
+	}
+	return int64(sum)
+}
+
+// An --once run prints ValidCount() as rows_out=<n>; it has to equal the number of valid records that the
+// harvester_valid_total counter counted, otherwise ops_pipeline_runs would get a wrong number for harvest.
+func TestRunOnceValidCountMatchesTheValidCounter(t *testing.T) {
+	st := state.NewMemoryStore()
+	sk := &spySink{st: st, source: "openalex", scope: "default"}
+	src := &stubSource{name: "openalex", ordered: true, records: cursorRecords("W", 5)}
+	reg := prometheus.NewRegistry()
+
+	r := New([]source.Source{src}, nil, st, sk, metrics.New(reg), nil, Config{BatchSize: 2})
+	if got := r.ValidCount(); got != 0 {
+		t.Fatalf("ValidCount before a run = %d, want 0", got)
+	}
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if r.ValidCount() == 0 {
+		t.Fatal("ValidCount = 0 after a run over 5 records: the test would prove nothing")
+	}
+	if got, want := r.ValidCount(), validCounterSum(t, reg); got != want {
+		t.Fatalf("ValidCount = %d, harvester_valid_total = %d: they must be equal", got, want)
+	}
+}
+
 func TestUnorderedSourceCommitsCursorOnlyAfterWholeJob(t *testing.T) {
 	st := state.NewMemoryStore()
 	if err := st.SaveCursor(context.Background(), state.Cursor{Source: "arxiv", Scope: "cs", CursorValue: "2026-11-01"}); err != nil {

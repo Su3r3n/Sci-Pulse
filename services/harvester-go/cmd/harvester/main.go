@@ -288,7 +288,9 @@ func run(args []string) error {
 		if err := r.RunOnce(rootCtx); err != nil {
 			return fmt.Errorf("once pass failed: %w", err)
 		}
-		logger.Info("harvester once pass completed")
+		logger.Info("harvester once pass completed", "valid", r.ValidCount())
+		// The last stdout line of a pipeline step is rows_out=<n> (platform/etl/steps.sh, ops_pipeline_runs).
+		fmt.Printf("rows_out=%d\n", r.ValidCount())
 		return nil
 	}
 

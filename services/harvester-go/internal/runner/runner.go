@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
@@ -62,6 +63,7 @@ type Runner struct {
 	metrics *metrics.Metrics
 	logger  *slog.Logger
 	cfg     Config
+	valid   atomic.Int64 // valid records handed to the sink since New; printed as rows_out by an --once run
 }
 
 // New creates a Runner for the provided sources and default jobs.
@@ -111,6 +113,10 @@ func New(
 		cfg:     cfg,
 	}
 }
+
+// ValidCount is the number of valid records (papers and code records) that passed the pipeline since the
+// Runner was created. An --once run prints it as the "rows_out=<n>" line that platform/etl/steps.sh reads.
+func (r *Runner) ValidCount() int64 { return r.valid.Load() }
 
 // RunOnce executes a single pass across all sources (one worker per source). Each source's batch
 // runs under its source lock; with Config.Until set, a source already covered up to Until is skipped.
@@ -413,6 +419,7 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		res := pipeline.Process(rec, now)
 		if res.Paper != nil || res.Record != nil {
 			r.metrics.IncValid(src.Name())
+			r.valid.Add(1)
 		} else if res.DLQ != nil {
 			r.metrics.IncDLQ(src.Name(), res.DLQ.Reason)
 		}

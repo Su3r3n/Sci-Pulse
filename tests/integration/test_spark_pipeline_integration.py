@@ -351,6 +351,8 @@ def test_00_harvest_offline_to_kafka(stand):
     assert res.rc == 0, res.tail()
     after = {t: sum(_kafka_offsets(t).values()) for t in topics}
     assert {t: after[t] - before[t] for t in topics} == HARVEST_DELTA
+    # rows_out of harvest = valid records (raw.*), not the ones that went to dlq.*
+    assert res.rows_out == sum(n for t, n in HARVEST_DELTA.items() if t.startswith("raw.")), res.tail()
 
 
 # --------------------------------------------------------------------------------------------- 1. bronze
@@ -363,15 +365,19 @@ def _bronze_counts(stand) -> dict:
 
 
 def test_01_bronze_ingest_matches_kafka_and_is_idempotent(stand):
+    before_rows = sum(n for n, _ in _bronze_counts(stand).values())
     res = run_step(stand, "bronze_ingest", "--trigger", "availableNow")
     assert res.rc == 0, res.tail()
     kafka = {t: sum(_kafka_offsets(t).values()) for t in PAPER_TOPICS + CODE_TOPICS}
     got = _bronze_counts(stand)
     assert {t: got.get(t, (0, 0))[0] for t in kafka} == kafka, "bronze != конец топиков Kafka"
     assert all(n == d for n, d in got.values()), f"дубли (partition, offset) в bronze: {got}"
+    # rows_out of bronze_ingest = the rows read from Kafka in this run (new rows in bronze)
+    assert res.rows_out == sum(n for n, _ in got.values()) - before_rows > 0, (res.rows_out, got, before_rows)
 
     res2 = run_step(stand, "bronze_ingest", "--trigger", "availableNow")
     assert res2.rc == 0, res2.tail()
+    assert res2.rows_out == 0, f"повторный availableNow прочитал строки: {res2.lines}"
     assert _bronze_counts(stand) == got, "повторный availableNow задвоил bronze"
 
 
@@ -467,6 +473,7 @@ def test_03_enrich_projects_and_link_entities_rules(stand):
     _seed_r2_software(stand)
     res = run_step(stand, "enrich_projects")
     assert res.rc == 0, res.tail()
+    assert res.rows_out > 0, f"enrich_projects не сообщил число обработанных статей: {res.lines}"
     res = run_step(stand, "link_entities")
     assert res.rc == 0, res.tail()
     links, review, papers = lake(stand, *LINKS_SQL)

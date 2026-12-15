@@ -39,6 +39,14 @@ S4: C4, C5, P5, P6, P7. Спеки: `docs/plans/wave2-s3-round3-spec.md`, `wave2
    H4 (срез OpenAlex на один месяц, двойной прогон `backfill_openalex`). Затем хвосты Волны 2 и приёмка; PR и слияние только по команде владельца.
 5. Волна 3 (S5 нагрузка и chaos, S6 релиз, `scipulse_part1_agents_plan.md`) начинается только после зелёного `make nuke && make up-full`.
 
+**Слой интеграционных проверок в песочнице** (коммиты `456bb71`, `cbc44f7`, `3531eb8`; `tests/integration/`, запуск только при `INTEGRATION=1`, без него все тесты
+пропускаются): этап 1 ClickHouse (63 теста), этап 2 harvester против Kafka, Schema Registry и Postgres (12), этап 3 Spark-шаги DAG на Kafka, Iceberg (MinIO) и ClickHouse
+(14 тестов, ≈ 14 минут, нужны `SPARK_IT_PYTHON` и jar-файлы с Maven). Контейнеры поднимаются из `docker-compose.yml` (профиль core: `docker compose --profile core up -d --wait
+clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-init registry-init minio-init ch-init`); Docker в песочнице надо запускать вручную
+(`dockerd`), Docker Hub иногда отвечает 429. Настоящих дефектов в логике Spark-задач эти проверки не нашли: вероятные проблемы Airflow-прогона лежат в обвязке
+(контейнеры, образы, окружение). Закрыто мелочами: `rows_out` теперь печатают `harvest` (число валидных записей), `bronze_ingest` и `enrich_projects`; в
+`reference/topics_map.csv` добавлены `Experiment-HEP`, `Computing`, `Distributed Grid Computing`; ловушка checkpoint bronze описана в `docs/runbook.md`.
+
 ## 1. Где мы
 
 - **Волна 1 (S0–S2) слита в `main`** (PR #5, merge-коммит `6822496`) и проверена **вживую** на Windows + Docker Desktop
