@@ -1,1 +1,59 @@
 paper_key,repo_full_name,rule,label,note
+10.1016/j.cpc.2024.109001,root-project/root,R1,1,"предложено Claude: статья о ROOT, ссылка на репозиторий в аннотации; офлайн-фикстура, не живые данные"
+10.1051/epjconf/202429501001,rucio/rucio,R1,1,"предложено Claude: статья о Rucio, ссылка в аннотации; офлайн-фикстура, не живые данные"
+10.5281/zenodo.4341376,scikit-hep/awkward,R1,1,"предложено Claude: статья об Awkward Array, ссылка в comments; офлайн-фикстура, не живые данные"
+10.1016/j.cpc.2024.109001,xrootd/xrootd,R1,1,"предложено Claude: статья о ROOT, ссылка на xrootd в links (удалённое чтение в ROOT идёт через XRootD); в аннотации XRootD нет, сомнение; офлайн-фикстура, не живые данные"
+10.1088/1742-6596/2438/1/012010,xrootd/xrootd,R1,1,"предложено Claude: статья о XRootD 5, ссылка в аннотации; офлайн-фикстура, не живые данные"
+10.1007/jhep06(2025)256,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a portal»)
+10.1007/jhep07(2024)212,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a portal»)
+10.1016/j.nima.2020.164657,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a positron moderator»)
+10.1088/1742-6596/2374/1/012126,acts-project/acts,R3,0,предложено Claude: acts как глагол («also acts as a photocathode»)
+10.1103/p5nz-95m3,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a case study»)
+10.2172/1856010,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a single particle»)
+10.1016/j.physrep.2025.08.002,cms-analysis/higgsanalysis-combinedlimit,R3,0,предложено Claude: combine как глагол («combine the results»)
+2504.21417,cms-analysis/higgsanalysis-combinedlimit,R3,0,предложено Claude: combine как глагол («combine the high-energy reach»)
+2612.17536,cms-analysis/higgsanalysis-combinedlimit,R3,0,"предложено Claude: combine как глагол, статья по теории N=4 SYM"
+10.1088/2632-2153/ae51dd,fastmachinelearning/hls4ml,R3,1,предложено Claude: модель синтезирована для FPGA через hls4ml
+10.1145/3777387,fastmachinelearning/hls4ml,R3,1,предложено Claude: алгоритм интегрирован в библиотеку hls4ml
+10.1145/3801979,fastmachinelearning/hls4ml,R3,1,предложено Claude: статья о самой платформе hls4ml
+2510.24784,fastmachinelearning/hls4ml,R3,1,предложено Claude: добавляют поддержку attention в hls4ml
+2605.21789,fastmachinelearning/hls4ml,R3,0,"предложено Claude: hls4ml здесь имя набора данных (бенчмарк jet tagging), библиотека не используется; сомнение"
+2607.14293,fastmachinelearning/hls4ml,R3,1,предложено Claude: прошивка FPGA получена через hls4ml
+2610.04808,fastmachinelearning/hls4ml,R3,0,"предложено Claude: hls4ml упомянут как существующий аналог, работа его не использует; сомнение"
+10.1007/s41781-021-00079-7,geant4/geant4,R3,1,предложено Claude: быстрая симуляция ATLAS как замена и дополнение полной симуляции Geant4
+10.1007/s41781-023-00106-9,geant4/geant4,R3,1,предложено Claude: сравнение с полной симуляцией детектора в Geant4
+10.1016/j.nima.2026.172177,geant4/geant4,R3,1,предложено Claude: используют симуляции Geant4
+10.1051/epjconf/202125103037,geant4/geant4,R3,1,предложено Claude: Opticks переносит геометрию и фотоны Geant4 на GPU
+10.1051/swsc/2026001,geant4/geant4,R3,1,предложено Claude: данные для обучения сгенерированы в GEANT4
+10.1063/5.0338590,geant4/geant4,R3,0,"предложено Claude: карты поля готовятся для будущих симуляций GEANT4, сама работа Geant4 не использует; сомнение"
+10.1088/1748-0221/15/10/p10013,geant4/geant4,R3,1,предложено Claude: отдельная симуляция Geant4 — основной результат статьи
+10.1088/1748-0221/21/10/p10041,geant4/geant4,R3,1,"предложено Claude: генерация ливней обучена на симуляции Geant4, сравнение с Geant4"
+10.1088/1748-0221/21/11/p11015,geant4/geant4,R3,1,предложено Claude: сравнение с симуляцией GEANT4 прототипа
+10.1088/1748-0221/21/11/p11025,geant4/geant4,R3,1,предложено Claude: оценка эффектов материала расчётом Monte Carlo (GEANT4)
+10.1103/physrevd.111.032005,geant4/geant4,R3,1,"предложено Claude: симуляция MicroBooNE, обсуждаются проблемы транспорта в geant4"
+10.1103/physrevd.91.052021,geant4/geant4,R3,1,предложено Claude: модель фона построена в geant4
+10.1134/s1063779626701492,geant4/geant4,R3,1,предложено Claude: расчёт в модели FTF Geant4
+10.18429/jacow-icap2018-tupaf02,geant4/geant4,R3,1,предложено Claude: SixTrack умеет интегрированные симуляции с GEANT4
+10.5281/zenodo.4009114,geant4/geant4,R3,1,"предложено Claude: обзор общего ПО HL-LHC, Geant4 среди основных пакетов"
+2608.05377,geant4/geant4,R3,1,предложено Claude: анализы на детальной симуляции ePIC в Geant4
+2611.00529,geant4/geant4,R3,1,предложено Claude: сравнение симуляций Geant4 и FLUKA
+2611.18824,geant4/geant4,R3,1,предложено Claude: отклик детектора из симуляции Geant4
+2611.34102,geant4/geant4,R3,1,"предложено Claude: быстрая симуляция как замена транспорта GEANT4, сравнение с ним"
+2611.39772,geant4/geant4,R3,1,предложено Claude: G4HepEm — расширение Geant4
+2612.09145,geant4/geant4,R3,1,предложено Claude: вход симулятора — энерговыделения из Geant4
+10.1007/jhep10(2026)057,root-project/root,R3,0,предложено Claude: root в смысле «square root»
+10.1007/s41781-026-00192-5,root-project/root,R3,1,предложено Claude: стандарт HS3 конвертируется в ROOT/RooFit и обратно; сомнение: RooFit — часть ROOT
+10.1016/j.aop.2026.170771,root-project/root,R3,0,предложено Claude: root в смысле «square root»
+10.1016/j.cpc.2024.109001,root-project/root,R3,1,"предложено Claude: статья о ROOT; офлайн-фикстура, не живые данные"
+10.1038/s42005-026-02697-2,root-project/root,R3,0,предложено Claude: root в смысле «square root»
+10.1103/physrevd.110.012001,root-project/root,R3,1,"предложено Claude: измерение массы top-кварка с ROOT RDataFrame; офлайн-фикстура, не живые данные"
+10.1109/inscit72361.2026.11707220,root-project/root,R3,0,"предложено Claude: Root Mean Square Error, ROOT не упоминается"
+10.1140/epjc/s10052-024-13070-4,root-project/root,R3,0,предложено Claude: root в смысле «square root»
+10.1140/epjc/s10052-025-13902-x,root-project/root,R3,0,предложено Claude: root в смысле «root mean square»
+10.5281/zenodo.4009114,root-project/root,R3,1,"предложено Claude: обзор общего ПО HL-LHC, ROOT среди основных пакетов"
+2612.04268,root-project/root,R3,1,предложено Claude: сборки ROOT на conda-forge
+10.1051/epjconf/202429501001,rucio/rucio,R3,1,"предложено Claude: статья о Rucio; офлайн-фикстура, не живые данные"
+2405.01002,rucio/rucio,R3,1,"предложено Claude: политики размещения данных в Rucio; офлайн-фикстура, не живые данные"
+10.5281/zenodo.4341376,scikit-hep/awkward,R3,1,"предложено Claude: статья об Awkward Array; офлайн-фикстура, не живые данные"
+10.1007/s41781-026-00192-5,scikit-hep/pyhf,R3,1,"предложено Claude: HS3 — надмножество формата pyhf, описаны реализации"
+10.1088/1742-6596/2438/1/012010,xrootd/xrootd,R3,1,"предложено Claude: статья о XRootD 5; офлайн-фикстура, не живые данные"

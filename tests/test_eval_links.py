@@ -2,7 +2,7 @@
 
     eval_links.py --labels <csv> --out <md>
     precision по правилу = label=1 / (label ∈ {0,1}); n/a при 0 размеченных строк; код 2 при битом CSV.
-Проверка на синтетическом CSV из tests/fixtures/links/ и на evals/g1/links_labeled.csv (только заголовок).
+Проверка на синтетическом CSV из tests/fixtures/links/, на CSV из одного заголовка и на разметке H3 в evals/g1/links_labeled.csv.
 """
 
 import subprocess
@@ -31,21 +31,35 @@ def table(md):
     return rows
 
 
-def test_labels_csv_in_repo_is_header_only():
-    lines = (ROOT / "evals" / "g1" / "links_labeled.csv").read_text(encoding="utf-8").splitlines()
-    assert lines == [HEADER]
+def test_labels_csv_in_repo_is_labeled():
+    """H3 (2026-12-15): разметка на стенде, метки 0/1 у каждой строки, правила R1..R3, пары без повторов."""
+    import csv
+
+    with open(ROOT / "evals" / "g1" / "links_labeled.csv", encoding="utf-8", newline="") as fh:
+        lines = fh.read().splitlines()
+        fh.seek(0)
+        rows = list(csv.DictReader(fh))
+    assert lines[0] == HEADER
+    assert rows, "H3 labels must not be empty"
+    assert {r["label"] for r in rows} <= {"0", "1"}
+    assert {r["rule"] for r in rows} <= {"R1", "R2", "R3"}
+    keys = [(r["paper_key"], r["repo_full_name"], r["rule"]) for r in rows]
+    assert len(keys) == len(set(keys))
+    assert all(r["note"].strip() for r in rows), "every label carries its reason"
 
 
 def test_header_only_csv_gives_na_report(tmp_path):
+    labels = tmp_path / "header_only.csv"
+    labels.write_text(HEADER + "\n", encoding="utf-8")
     out = tmp_path / "r.md"
-    res = run(ROOT / "evals" / "g1" / "links_labeled.csv", out)
+    res = run(labels, out)
     assert res.returncode == 0, res.stderr
     md = out.read_text(encoding="utf-8")
     assert "ожидает разметки" in md
     assert table(md) == {k: ["0", "0", "n/a"] for k in ("R1", "R2", "R3", "Всего")}
 
 
-def test_template_in_docs_matches_empty_report(tmp_path):
+def test_report_in_docs_matches_repo_labels(tmp_path):
     out = tmp_path / "r.md"
     assert run("evals/g1/links_labeled.csv", out).returncode == 0  # путь как в шаблоне
     assert (ROOT / "docs" / "benchmarks" / "links-precision.md").read_text(encoding="utf-8") == out.read_text(
