@@ -21,11 +21,21 @@
 `dm_hep_software_impact` совпала с ответом API до единицы: root 67, rucio 100, xrootd 52. Форма Zenodo совпала с контрактом:
 `related_identifiers[]` с полями `identifier`, `relation`, `scheme`, `resource_type`.
 
-**Найдено, не исправлено (решение владельца):**
-1. Zenodo отвечает 3–30 с, один раз 504 через 60 с; таймаут клиента 45 с, повторы только на 429/503, поэтому медленный ответ или 504
-   роняет весь проход `zenodo`. Вариант: повторять 502/504 и таймауты с паузой (`internal/source/zenodo.go`, `getWithRetry`).
-2. Релизы GitHub берутся только с первой страницы (`per_page=100`, допущение [А] спеки): у rucio ровно 100, старые релизы в витрину не попадают.
-3. У rucio и xrootd в Zenodo нет записей со ссылкой на их GitHub (данные такие, запрос верный); у ROOT одна запись (`isDerivedFrom`).
+**Найдено:**
+1. **Исправлено (по решению владельца):** Zenodo отвечает 3–30 с, один раз 504 через 60 с; при таймауте клиента 45 с и повторах только на 429/503
+   медленный ответ или 504 ронял весь проход `zenodo`. Теперь `getWithRetry` повторяет и 502/504, и таймаут запроса (пауза: `Retry-After`, иначе 5 с;
+   всего до 5 повторов); отменённый контекст и прочие статусы не повторяются. Тесты `internal/source/zenodo_retry_test.go`.
+2. Не исправлено (решение владельца): релизы GitHub берутся только с первой страницы (`per_page=100`, допущение [А] спеки): у rucio ровно 100, старые релизы в витрину не попадают.
+3. Не ошибка: у rucio и xrootd в Zenodo нет записей со ссылкой на их GitHub (данные такие, запрос верный); у ROOT одна запись (`isDerivedFrom`).
+4. **Исправлено:** запрос с курсором `AND updated:[2026-09-03T10:37:20.557340+00:00 TO *]` без кавычек ломался (`:` и `+` в дате), Zenodo находил
+   5 809 698 записей вместо 1, проход дошёл до 38-й страницы и упал на HTTP 500. Теперь дата в кавычках (`updated:["<since>" TO *]`), тесты
+   `internal/source/zenodo_query_test.go`. На первом проходе курсора нет, поэтому дефект проявился только на втором. Живая проверка
+   после правки: проход `zenodo` за 43 с, `valid=1`. Мелочь: у rucio и xrootd в `harvest_cursors.last_error` остался текст ошибки первого
+   прохода (при 0 записей строка курсора не обновляется).
+   **Последствие на стенде:** до падения в `raw.code.zenodo` попали 924 посторонние записи (оффсеты 1–924, напр. статья про желейные конфеты)
+   и 1 запись в `dlq.code` (плохой DOI). Курсор root не сдвинулся. Записи пока не в bronze (DAG после этого не запускали); при следующем
+   `bronze_ingest` они уйдут в bronze и `silver.software_records`. Чистить ли их (`kafka-delete-records` до оффсета 925, это разрушительно) или
+   оставить как шум на dev-стенде, решает владелец.
 
 Следующее: H3 (разметка ~100 пар, `scripts/eval_links.py`), H4 (срез OpenAlex, двойной прогон `backfill_openalex`).
 
@@ -159,7 +169,7 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 | Отложено в минимуме | алерты SourceStale, NoNewPapers, CdcDisconnected, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
 | P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
 | P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
-| S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; повторы Zenodo на 504 и таймаутах; релизы GitHub только с первой страницы | стенд владельца (H3) |
+| S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; релизы GitHub только с первой страницы | стенд владельца (H3) |
 | P7-I1 | `backfill_openalex.py`: пустой `--snapshot-path ""` разрешается в сам корень `BACKFILL_ROOT` и джоба обходит всю папку (из DAG недостижимо, через `steps.sh` возможно) — отклонять с кодом 2 | `platform/spark/backfill_openalex.py`, coder-2 |
 | P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
 | P7-live | не проверено живьём: снапшот OpenAlex (идентификаторы hep-ex в `topics.id` / `primary_topic.id` / `concepts.id`, месяц по `publication_date` или `updated_date`), двойной прогон на Iceberg, сумма в `dm_research_trends`, `row_count_change` после бэкфилла (параметр `approved_by`) | стенд владельца (H4) |

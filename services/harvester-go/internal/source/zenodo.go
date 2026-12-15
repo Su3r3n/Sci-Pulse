@@ -3,9 +3,11 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -46,6 +48,8 @@ type ZenodoConfig struct {
 type ZenodoSource struct {
 	cfg     ZenodoConfig
 	limiter *ratelimit.TokenBucket
+	// timeoutRetryWait is the pause before repeating a timed-out request (no Retry-After to follow).
+	timeoutRetryWait time.Duration
 }
 
 // NewZenodoSource creates a ZenodoSource (requests at least 1 s apart).
@@ -72,7 +76,11 @@ func NewZenodoSource(cfg ZenodoConfig) *ZenodoSource {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &ZenodoSource{cfg: cfg, limiter: ratelimit.NewIntervalLimiter(cfg.PoliteDelay, 1)}
+	return &ZenodoSource{
+		cfg:              cfg,
+		limiter:          ratelimit.NewIntervalLimiter(cfg.PoliteDelay, 1),
+		timeoutRetryWait: defaultRetryAfterWait,
+	}
 }
 
 // Name returns "zenodo".
@@ -174,7 +182,10 @@ func (s *ZenodoSource) fetchOnline(ctx context.Context, job Job, out chan<- RawR
 func queryForRepo(full, since string) string {
 	q := `related.identifier:"https://github.com/` + full + `"`
 	if since = strings.TrimSpace(since); since != "" {
-		q += " AND updated:[" + since + " TO *]"
+		// The cursor (hit.updated, e.g. 2026-09-03T10:37:20.557340+00:00) is quoted: unquoted, its ':' and '+'
+		// break the query and Zenodo matches every record (H2 live: 5809698 hits instead of 1, then HTTP 500
+		// on page 38). '"' cannot appear in a timestamp; it is dropped so the quoting cannot be broken.
+		q += ` AND updated:["` + strings.ReplaceAll(since, `"`, "") + `" TO *]`
 	}
 	return q
 }
@@ -189,8 +200,25 @@ func (s *ZenodoSource) buildURL(query string) string {
 	return u.String()
 }
 
-// getWithRetry performs one API request. 429 and 503 are retried after Retry-After, at most
-// zenodoMaxRetries times; any other non-200 status is an error.
+// zenodoRetryableStatus: 429 and 503 as before; 502 and 504 because Zenodo's gateway answers 504
+// to a slow search (seen live in H2, 2026-12-15) and a retry usually succeeds.
+func zenodoRetryableStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// isTimeout reports a transport timeout (http.Client.Timeout, dial or read timeout).
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// getWithRetry performs one API request. 429, 502, 503, 504 and request timeouts are retried
+// (after Retry-After, or timeoutRetryWait for a timeout), at most zenodoMaxRetries times; any other
+// non-200 status or transport error is an error. A cancelled ctx is never retried.
 func (s *ZenodoSource) getWithRetry(ctx context.Context, reqURL string) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
 		if err := s.limiter.Wait(ctx); err != nil {
@@ -203,36 +231,44 @@ func (s *ZenodoSource) getWithRetry(ctx context.Context, reqURL string) ([]byte,
 		req.Header.Set("User-Agent", "scipulse-harvester")
 		req.Header.Set("Accept", "application/json")
 
+		var wait time.Duration
 		resp, err := s.cfg.HTTPClient.Do(req)
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() == nil && isTimeout(err):
+			if attempt >= zenodoMaxRetries {
+				return nil, fmt.Errorf("zenodo request timed out after %d retries: %w", zenodoMaxRetries, err)
+			}
+			wait = s.timeoutRetryWait
+			s.cfg.Logger.Warn("zenodo request timed out, retrying", "wait", wait, "attempt", attempt+1)
+		case err != nil:
 			return nil, fmt.Errorf("zenodo request: %w", err)
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-		_ = resp.Body.Close()
-		s.cfg.Metrics.IncHTTPRequest(zenodoName, resp.StatusCode)
-		if readErr != nil {
-			return nil, fmt.Errorf("zenodo read body: %w", readErr)
-		}
-		if resp.StatusCode == http.StatusOK {
-			return body, nil
-		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		default:
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+			_ = resp.Body.Close()
+			s.cfg.Metrics.IncHTTPRequest(zenodoName, resp.StatusCode)
+			if readErr != nil {
+				return nil, fmt.Errorf("zenodo read body: %w", readErr)
+			}
+			if resp.StatusCode == http.StatusOK {
+				return body, nil
+			}
+			if !zenodoRetryableStatus(resp.StatusCode) {
+				return nil, fmt.Errorf("zenodo HTTP %d for %s", resp.StatusCode, reqURL)
+			}
 			if attempt >= zenodoMaxRetries {
 				return nil, fmt.Errorf("zenodo HTTP %d after %d retries for %s", resp.StatusCode, zenodoMaxRetries, reqURL)
 			}
-			wait := parseRetryAfter(resp.Header.Get("Retry-After"))
+			wait = parseRetryAfter(resp.Header.Get("Retry-After"))
 			s.cfg.Logger.Warn("zenodo rate limited or unavailable, respecting Retry-After",
 				"status", resp.StatusCode, "wait", wait, "attempt", attempt+1)
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
-			}
-			continue
 		}
-		return nil, fmt.Errorf("zenodo HTTP %d for %s", resp.StatusCode, reqURL)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 
