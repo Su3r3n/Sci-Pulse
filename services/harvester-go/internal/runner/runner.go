@@ -17,7 +17,10 @@ import (
 )
 
 const (
-	defaultBatchSize      = 100
+	defaultBatchSize = 100
+	// defaultBatchMaxBytes bounds a batch by raw body size as well: one INSPIRE hit with a collaboration
+	// author list is about 1 MB, so 100 of them held in memory OOM-killed the 128 MB harvester (S5 chaos C5).
+	defaultBatchMaxBytes  = 8 << 20
 	defaultDrainTimeout   = 15 * time.Second
 	defaultPollInterval   = 1 * time.Minute
 	defaultReloadInterval = 30 * time.Second
@@ -29,10 +32,12 @@ var ErrLockTimeout = errors.New("source lock not acquired")
 
 // Config controls Runner execution and graceful drain behavior.
 type Config struct {
-	BatchSize    int
-	DrainTimeout time.Duration
-	PollInterval time.Duration
-	Now          func() time.Time
+	BatchSize int
+	// BatchMaxBytes produces the batch early once its raw bodies reach this size (default 8 MiB).
+	BatchMaxBytes int
+	DrainTimeout  time.Duration
+	PollInterval  time.Duration
+	Now           func() time.Time
 	// Offline replays cached fixtures. Their cursors (for example datestamp 2024-06-01) must never
 	// reach the production harvest_cursors table, so no cursor is saved in this mode (R6).
 	Offline bool
@@ -78,6 +83,9 @@ func New(
 ) *Runner {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = defaultBatchSize
+	}
+	if cfg.BatchMaxBytes <= 0 {
+		cfg.BatchMaxBytes = defaultBatchMaxBytes
 	}
 	if cfg.DrainTimeout <= 0 {
 		cfg.DrainTimeout = defaultDrainTimeout
@@ -374,9 +382,10 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 	}()
 
 	var (
-		batch    []sink.BatchItem
-		batchMax string      // highest cursor among records of the pending batch
-		acked    = job.Since // highest cursor such that all records up to it are acknowledged
+		batch      []sink.BatchItem
+		batchBytes int         // raw body bytes of the pending batch
+		batchMax   string      // highest cursor among records of the pending batch
+		acked      = job.Since // highest cursor such that all records up to it are acknowledged
 	)
 
 	// ackBatch produces the pending batch, waits for Kafka acknowledgement and moves acked forward.
@@ -400,7 +409,9 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		if batchMax > acked {
 			acked = batchMax
 		}
+		clear(batch) // drop references to the bodies before reusing the backing array
 		batch = batch[:0]
+		batchBytes = 0
 		batchMax = ""
 		if ordered {
 			return r.commitCursor(drainCtx, src.Name(), scope, acked)
@@ -432,8 +443,9 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 			Result:  res,
 			RawBody: rec.Body,
 		})
+		batchBytes += len(rec.Body)
 
-		if len(batch) >= r.cfg.BatchSize {
+		if len(batch) >= r.cfg.BatchSize || batchBytes >= r.cfg.BatchMaxBytes {
 			if err := ackBatch(); err != nil {
 				return err
 			}

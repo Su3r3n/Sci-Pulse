@@ -50,6 +50,7 @@ type appConfig struct {
 	CacheDir             string        `env:"HARVESTER_CACHE_DIR" default:"data/cache"`
 	PollInterval         time.Duration `env:"HARVESTER_POLL_INTERVAL" default:"5m"`
 	BatchSize            int           `env:"HARVESTER_BATCH_SIZE" default:"100"`
+	BatchMaxBytes        int           `env:"HARVESTER_BATCH_MAX_BYTES" default:"8388608"`
 	DrainTimeout         time.Duration `env:"HARVESTER_DRAIN_TIMEOUT" default:"15s"`
 	LogLevel             string        `env:"LOG_LEVEL" default:"info"`
 
@@ -259,14 +260,15 @@ func run(args []string) error {
 	}
 
 	r := runner.New(sources, nil, store, kafkaSink, m, logger, runner.Config{
-		BatchSize:    cfg.BatchSize,
-		DrainTimeout: cfg.DrainTimeout,
-		PollInterval: cfg.PollInterval,
-		Offline:      *offline,
-		Jobs:         jobs,
-		Locker:       locker,
-		LockWait:     *lockWait,
-		Until:        until,
+		BatchSize:     cfg.BatchSize,
+		BatchMaxBytes: cfg.BatchMaxBytes,
+		DrainTimeout:  cfg.DrainTimeout,
+		PollInterval:  cfg.PollInterval,
+		Offline:       *offline,
+		Jobs:          jobs,
+		Locker:        locker,
+		LockWait:      *lockWait,
+		Until:         until,
 	})
 
 	if mode == "daemon" && !until.IsZero() {

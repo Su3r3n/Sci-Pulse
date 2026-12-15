@@ -1,4 +1,4 @@
-.PHONY: up up-full down nuke topics seed init-cdc demo-slice test e2e
+.PHONY: up up-full down nuke topics seed init-cdc demo-slice test e2e bench chaos
 
 COMPOSE := docker compose
 PYTHON  ?= python3
@@ -60,3 +60,10 @@ test:
 e2e:
 	$(COMPOSE) --profile core run --rm harvester --once --offline
 	$(MAKE) demo-slice
+
+# S5: нагрузка и chaos (локально, не в CI). Аргументы: make bench ARGS="--steps 1000,2500"
+bench:
+	$(PYTHON) scripts/bench.py $(ARGS)
+
+chaos:
+	$(PYTHON) scripts/chaos.py $(ARGS)

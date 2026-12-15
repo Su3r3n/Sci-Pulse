@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -513,5 +514,28 @@ func TestFailedPassKeepsLastError(t *testing.T) {
 	cur, ok, _ := st.GetCursor(ctx, "openalex", "default")
 	if !ok || cur.LastError == nil {
 		t.Fatalf("failed pass must record last_error: ok=%v cur=%+v", ok, cur)
+	}
+}
+
+// A batch is produced early once its raw bodies reach BatchMaxBytes, so a few large records
+// (INSPIRE hits with collaboration author lists, ~1 MB each) never pile up to BatchSize in memory.
+func TestBatchIsBoundedByRawBytes(t *testing.T) {
+	recs := cursorRecords("W", 5)
+	for i := range recs {
+		recs[i].Body = append(recs[i].Body, make([]byte, 400)...) // ~500 bytes each
+	}
+	sk := &mockSink{}
+	src := &stubSource{name: "openalex", ordered: true, records: recs}
+	r := New([]source.Source{src}, nil, state.NewMemoryStore(), sk, metrics.New(prometheus.NewRegistry()), nil,
+		Config{BatchSize: 100, BatchMaxBytes: 1000})
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	var sizes []int
+	for _, b := range sk.batches {
+		sizes = append(sizes, len(b))
+	}
+	if want := []int{2, 2, 1}; !reflect.DeepEqual(sizes, want) {
+		t.Fatalf("batch sizes %v, want %v (two ~500-byte bodies reach 1000 bytes)", sizes, want)
 	}
 }

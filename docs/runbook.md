@@ -106,3 +106,25 @@ Get-ChildItem data\cache -Directory | Where-Object Name -ne 'live' | ForEach-Obj
 ```
 
 Проверка: в `data/cache/<src>/` остались только `0*_*`; `harvester --once --offline` снова даёт 3 + 2 + 11.
+
+## Нагрузка и chaos (S5)
+
+Только на стенде, не в CI. Нужен поднятый `core` + `full`; фоновая нагрузка loadgen 40 соб/с идёт всегда, стресс — только по команде.
+
+```bash
+make bench                           # или: python scripts/bench.py [--steps 1000,5000] [--docker-stats]
+make chaos ARGS="--only C1,C3"       # или: python scripts/chaos.py --only C1,C3
+curl -s http://127.0.0.1:8084/api/v1/status                                      # состояние loadgen
+curl -s -X DELETE http://127.0.0.1:8084/api/v1/stress-test                       # аварийно остановить стресс
+```
+
+- Скрипты останавливают сервисы только через `docker compose stop|kill|start`; тома не трогаются. Если скрипт прерван посреди
+  сбоя, поднять остановленный сервис: `docker compose --profile core --profile full start <kafka|connect|clickhouse>`.
+- Результаты: `docs/benchmarks/{bench,chaos}.md`, `bench.csv`, `chaos_log.csv` (разметка сбоев для части 2).
+- **C3 (ClickHouse остановлен) может потерять блок Kafka engine** (~1 с потока, `docs/benchmarks/chaos.md`, «История»): после
+  старта ClickHouse проверить сверку за окно сбоя (`steps.sh reconcile --window 'S..E'`, статусы в `ops_reconciliation`)
+  и при `loss`/`duplicate` выполнить `--repair` по часу (раздел 3).
+- harvester держит `GOMEMLIMIT=96MiB` при `mem_limit 128m`; если живой проход снова получит OOM (код 137), уменьшить
+  `HARVESTER_BATCH_MAX_BYTES` (8 МБ по умолчанию) или `INSPIRE_PAGE_SIZE`.
+- Бенчмарк пишет до 1,25 млн событий на ступень в `load.synthetic` и `bench_events` (TTL 1 день): после длинных серий место
+  освобождается само через сутки.

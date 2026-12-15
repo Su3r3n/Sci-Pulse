@@ -114,3 +114,33 @@ SETTINGS kafka_broker_list = 'kafka:9092',
          kafka_group_name  = 'ch_dlq',
          kafka_format      = 'AvroConfluent',
          format_avro_schema_registry_url = 'http://schema-registry:8081';
+
+-- =============================================================================
+-- Synthetic load (S5, §7.1): load.synthetic -> bench_events.
+-- Separate group ch_synthetic; no other consumer reads load.synthetic (isolation, NFR-8).
+-- kafka_num_consumers = 1 until the S5-5 before/after measurement (then 3).
+-- Schema: contracts/synthetic_event.v1.avsc (produced_at is timestamp-micros).
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS synthetic_queue (
+  event_type  String,
+  country     String,
+  latency_ms  UInt32,
+  bytes       UInt32,
+  produced_at DateTime64(6),
+  synthetic   UInt8
+) ENGINE = Kafka
+SETTINGS kafka_broker_list = 'kafka:9092',
+         kafka_topic_list  = 'load.synthetic',
+         kafka_group_name  = 'ch_synthetic',
+         kafka_num_consumers = 1,
+         kafka_flush_interval_ms = 500,
+         kafka_format      = 'AvroConfluent',
+         format_avro_schema_registry_url = 'http://schema-registry:8081';
+
+-- ingested_at is set explicitly: e2e latency = ingested_at - produced_at.
+CREATE MATERIALIZED VIEW IF NOT EXISTS mv_synthetic_bench TO bench_events AS
+SELECT event_type, country, latency_ms, bytes, produced_at,
+       now64(6) AS ingested_at,
+       synthetic
+FROM synthetic_queue;

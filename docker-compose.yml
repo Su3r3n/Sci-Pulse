@@ -552,6 +552,9 @@ services:
       # M1: harvester читает HARVESTER_DB_DSN (курсоры, ETag, бюджет живут в Postgres).
       HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
       HARVESTER_METRICS_ADDR: ":8082"   # m3: порт /healthz и /metrics
+      # S5 chaos C5: живой проход INSPIRE держал память у mem_limit 128m (страница с авторами коллабораций ~1 МБ на статью);
+      # мягкий лимит Go заставляет GC собирать раньше, чем контейнер упрётся в cgroup и получит OOM-kill.
+      GOMEMLIMIT: ${HARVESTER_GOMEMLIMIT:-96MiB}
       KAFKA_BROKERS: kafka:9092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}

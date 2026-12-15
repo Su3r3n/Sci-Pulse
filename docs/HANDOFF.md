@@ -1,9 +1,36 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 принята (make nuke && make up-full, H1 16/16), ждёт PR в main
+# Записка для передачи работы: Волны 1 и 2 приняты и слиты в main (PR #6), Волна 3: S5 сделан, дальше S6
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
-## 0h. Итоги на 2026-12-15: приёмка Волны 2 пройдена (читать первым, затем 0g, 0f, 0e, 0d, 0c, 0b, 0a и 0)
+## 0i. Итоги на 2026-12-16: S5 (нагрузка, chaos, тюнинг) сделан (читать первым, затем 0h, 0g, 0f ... 0)
+
+PR #6 (Волна 2) слит в `main` 2026-12-16 (merge-коммит `2f96446`); работа идёт дальше в той же ветке `claude/upbeat-goodall-bw07ld`.
+План S5: `docs/plans/wave3-s5-plan.md` (утверждён «да, по рекомендациям»: лимиты памяти можно поднимать только на время замера —
+не понадобилось; хвосты Волны 2 → S6; CI → S6-4). Исполнители по `CLAUDE.md`: coder-1, coder-2, tester на sonnet; ревью и
+живые прогоны — оркестратор.
+
+- **loadgen** (`services/loadgen-go/internal/gen`): пейсер на token bucket, steady/burst, фон 40 соб/с, Avro `synthetic_event.v1`
+  по schema id, метрики `loadgen_{offered,achieved}_rate`, `loadgen_sent_total`, `loadgen_produce_errors_total`; API §5.6
+  (`POST` 202/409, `DELETE` 200 `{"stopped":bool}`, `GET /status`).
+- **ClickHouse:** `synthetic_queue` (группа `ch_synthetic`, как в ТЗ §2.3; в плане сначала было `ch_bench` — исправлено) →
+  `mv_synthetic_bench` → `bench_events` (`ingested_at = now64(6)`). Дашборд Benchmark (`scipulse-benchmark`), всего 5 дашбордов.
+- **Бенчмарк** (`docs/benchmarks/bench.md`): 1k–25k соб/с без насыщения, на каждой ступени отправлено = сохранено, p95 0,5–0,9 с,
+  p99 до 1,8 с, lag до 13 тыс. Лимиты памяти по умолчанию. S5-5: 3 консьюмера ухудшили p50/p95 почти вдвое → оставлен 1.
+  Р-9: `ConsumerLagHigh` больше не смотрит на `ch_synthetic`, сумма через `clamp_min`.
+- **Chaos** (`docs/benchmarks/chaos.md`, `chaos_log.csv`): C1–C5 PASS. Находки:
+  1. первый C3 потерял ~1000 событий (блок Kafka engine при остановке ClickHouse), повтор — без потерь: **открыто для S6**;
+  2. первый C5 — OOM harvester на живом INSPIRE (пачка 100 статей по ~1 МБ): **исправлено** — `HARVESTER_BATCH_MAX_BYTES`
+     (8 МБ) в `runner.go` и `GOMEMLIMIT=96MiB` в compose, пик 93 МБ из 128;
+  3. критерий восстановления и снимок silver в скриптах исправлены (lag ≤ поток за 1 с; `silver.papers` в сравнении).
+- **Время `bronze_to_silver`:** 32–34 с на 8–16 строк (старт Spark), 211 с на 2574 строки INSPIRE; большой объём — в S6.
+- **Заметка:** `go.work.sum` (незакоммиченная правка владельца до сессии) был случайно откатан исполнителем по моей инструкции;
+  восстановлен командой `go list -m all` (go-tooling заново дописал суммы), в коммиты по-прежнему не входит.
+
+Следующее: S6 (хвосты Волны 2 из раздела 2, потеря блока Kafka engine в C3, большой объём `bronze_to_silver`, CI S6-4,
+GH Archive C6, README, релиз v1.0) — план S6 по команде владельца.
+
+## 0h. Итоги на 2026-12-15: приёмка Волны 2 пройдена (затем 0g, 0f, 0e, 0d, 0c, 0b, 0a и 0)
 
 По команде владельца «да, запускай», Windows-стенд (Docker Desktop, диск F:). `make` на стенде нет, поэтому выполнены рецепты
 `Makefile` напрямую:

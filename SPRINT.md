@@ -37,3 +37,15 @@ S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] P7-K2. DAG backfill_openalex, steps.sh, том data/backfill | ревью: accept | исп.: coder-2
 - [x] P7-T. Фикстуры tests/fixtures/backfill, тесты | исп.: tester
 - [x] H4. Скачать срез снапшота OpenAlex (один месяц, hep-ex), двойной прогон backfill_openalex, сверка контрольной суммы на стенде | 2026-12-15: срез 2 файла партиции 2026-10-14, 3740 работ T10048, повтор written=0, суммы silver и trends равны; найден и исправлен месяц до 1970 в витринах (HANDOFF 0e)
+
+## Волна 3, S5: нагрузка, chaos, тюнинг (план: docs/plans/wave3-s5-plan.md, утверждён 2026-12-16)
+
+- [x] S5-1a. Генератор loadgen (пейсер, steady/burst, Avro synthetic_event.v1, loadgen_sent_total) | исп.: coder-1 (sonnet), ревью: оркестратор
+- [x] S5-1b. synthetic_queue (группа ch_synthetic по ТЗ §2.3) -> bench_events, дашборд Benchmark | исп.: coder-2 (sonnet)
+- [x] S5-2. Методика docs/benchmarks/methodology.md | исп.: tester (sonnet)
+- [x] S5-3. scripts/bench.py, замер 1k–25k соб/с: насыщения нет, 25k устойчиво, p95 <= 0,9 с; изоляция синтетики OK; время bronze_to_silver; Р-9 (ConsumerLagHigh без ch_synthetic) | исп.: tester, прогон: оркестратор
+- [x] S5-4. scripts/chaos.py, C1–C5 PASS (C3 и C5 со второго прогона; находки: потеря блока Kafka engine при остановке CH, OOM harvester на INSPIRE — исправлен) | исп.: tester, прогон: оркестратор
+- [x] S5-5. kafka_num_consumers 1 -> 3: задержка выше вдвое, оставлено 1
+- [x] S5-6. runbook (нагрузка и chaos), HANDOFF 0i
+- [ ] S6. Хвосты Волны 2 (HANDOFF раздел 2), потеря блока Kafka engine в C3, бронза большого объёма, CI (S6-4), GH Archive (C6), релиз v1.0
+
