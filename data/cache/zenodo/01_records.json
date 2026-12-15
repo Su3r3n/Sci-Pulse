@@ -1,0 +1,113 @@
+{
+  "hits": {
+    "hits": [
+      {
+        "created": "2026-11-28T14:25:03.512345+00:00",
+        "modified": "2026-11-28T14:25:10.000000+00:00",
+        "id": 14123456,
+        "conceptrecid": "4341376",
+        "doi": "10.5281/zenodo.14123456",
+        "conceptdoi": "10.5281/zenodo.4341376",
+        "doi_url": "https://doi.org/10.5281/zenodo.14123456",
+        "metadata": {
+          "title": "scikit-hep/awkward: Version 2.7.1",
+          "doi": "10.5281/zenodo.14123456",
+          "publication_date": "2026-11-28",
+          "description": "<p>Manipulate JSON-like data with NumPy-like idioms.</p>",
+          "access_right": "open",
+          "creators": [{"name": "Pivarski, Jim", "affiliation": "Princeton University"}],
+          "related_identifiers": [
+            {
+              "identifier": "https://github.com/scikit-hep/awkward/tree/v2.7.1",
+              "relation": "isSupplementTo",
+              "resource_type": "software",
+              "scheme": "url"
+            }
+          ],
+          "version": "v2.7.1",
+          "resource_type": {"title": "Software", "type": "software"},
+          "license": {"id": "bsd-license"},
+          "relations": {"version": [{"index": 41, "is_last": true}]}
+        },
+        "title": "scikit-hep/awkward: Version 2.7.1",
+        "links": {
+          "self": "https://zenodo.org/api/records/14123456",
+          "self_html": "https://zenodo.org/records/14123456",
+          "doi": "https://doi.org/10.5281/zenodo.14123456"
+        },
+        "updated": "2026-11-28T14:25:10.000000+00:00",
+        "recid": "14123456",
+        "revision": 4,
+        "status": "published"
+      },
+      {
+        "created": "2026-10-02T08:00:00.000000+00:00",
+        "modified": "2026-10-02T08:05:00.000000+00:00",
+        "id": 13900001,
+        "conceptrecid": "13900000",
+        "doi": "10.5281/zenodo.13900001",
+        "conceptdoi": "10.5281/zenodo.13900000",
+        "doi_url": "https://doi.org/10.5281/zenodo.13900001",
+        "metadata": {
+          "title": "Analysis notebooks for the dimuon spectrum study",
+          "doi": "10.5281/zenodo.13900001",
+          "publication_date": "2026-10-02",
+          "access_right": "open",
+          "creators": [{"name": "Doe, Jane"}],
+          "related_identifiers": [
+            {
+              "identifier": "10.1103/PhysRevD.110.012001",
+              "relation_type": {"id": "issupplementto", "title": {"en": "Is supplement to"}},
+              "resource_type": {"id": "publication-article"},
+              "scheme": "doi"
+            }
+          ],
+          "version": "1.0",
+          "resource_type": {"title": "Software", "type": "software"}
+        },
+        "title": "Analysis notebooks for the dimuon spectrum study",
+        "links": {
+          "self": "https://zenodo.org/api/records/13900001",
+          "self_html": "https://zenodo.org/records/13900001"
+        },
+        "updated": "2026-10-02T08:05:00.000000+00:00",
+        "recid": "13900001",
+        "revision": 2,
+        "status": "published"
+      },
+      {
+        "created": "2026-09-15T12:00:00.000000+00:00",
+        "modified": "2026-09-15T12:00:00.000000+00:00",
+        "id": 13500010,
+        "conceptrecid": "13500009",
+        "doi": "10.5281/zenodo.13500010",
+        "conceptdoi": "10.5281/zenodo.13500009",
+        "metadata": {
+          "title": "uproot5 snapshot",
+          "doi": "10.5281/zenodo.13500010",
+          "publication_date": "2026-09-15",
+          "related_identifiers": [
+            {
+              "identifier": "https://github.com/scikit-hep/uproot5.git",
+              "relation": "isDerivedFrom",
+              "scheme": "url"
+            }
+          ],
+          "version": "5.4.1",
+          "resource_type": {"title": "Software", "type": "software"}
+        },
+        "title": "uproot5 snapshot",
+        "links": {"self": "https://zenodo.org/api/records/13500010"},
+        "updated": "2026-09-15T12:00:00.000000+00:00",
+        "recid": "13500010",
+        "revision": 1,
+        "status": "published"
+      }
+    ],
+    "total": 3
+  },
+  "aggregations": {},
+  "links": {
+    "self": "https://zenodo.org/api/records?page=1&size=100&sort=mostrecent"
+  }
+}

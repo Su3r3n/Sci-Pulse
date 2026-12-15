@@ -75,6 +75,8 @@ func MapRecord(raw source.RawRecord, now time.Time) (Paper, string, string, erro
 		return mapOpenAlex(raw, now)
 	case "arxiv":
 		return mapArxiv(raw, now)
+	case "inspire":
+		return mapInspire(raw, now)
 	default:
 		return Paper{}, StageMap, ReasonParseError, fmt.Errorf("unsupported source %q", raw.Source)
 	}

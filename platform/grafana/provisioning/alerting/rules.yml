@@ -1,0 +1,371 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: scipulse
+    folder: SciPulse
+    interval: 1m
+    rules:
+      - uid: scipulse-harvester-down
+        title: HarvesterDown
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "up{job=\"harvester\"}"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        annotations: {summary: "Harvester \u043d\u0435 \u043e\u0442\u0432\u0435\u0447\u0430\u0435\u0442 \u043d\u0430 scrape"}
+        labels: {severity: warning}
+
+      # C7: debezium_streaming_connected from the JMX agent of the connect worker (platform/debezium, port 9404).
+      # No series (connect down or the agent missing) also fires: noDataState Alerting.
+      - uid: scipulse-cdc-disconnected
+        title: CdcDisconnected
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "max(debezium_streaming_connected{server=\"cdc.registry\"})"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        annotations: {summary: "Debezium \u043f\u043e\u0442\u0435\u0440\u044f\u043b \u0441\u043e\u0435\u0434\u0438\u043d\u0435\u043d\u0438\u0435 \u0441 Postgres \u0440\u0435\u0435\u0441\u0442\u0440\u0430 (CDC)"}
+        labels: {severity: warning}
+      - uid: scipulse-consumer-lag-high
+        title: ConsumerLagHigh
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "sum by (consumergroup)(kafka_consumergroup_lag{consumergroup=~\"ch_.*\"})"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [10000]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u041b\u0430\u0433 consumer-\u0433\u0440\u0443\u043f\u043f ClickHouse \u0432\u044b\u0448\u0435 10000"}
+        labels: {severity: warning}
+      - uid: scipulse-dlq-rate-high
+        title: DlqRateHigh
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "sum by (source)(increase(harvester_dlq_total[15m])) / clamp_min(sum by (source)(increase(harvester_fetched_total[15m])),1)"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.05]}
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0414\u043e\u043b\u044f DLQ \u0432\u044b\u0448\u0435 5%"}
+        labels: {severity: warning}
+      - uid: scipulse-mart-stale
+        title: MartStale
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: table
+              editorType: sql
+              format: 1
+              rawSql: "SELECT count() AS value FROM v_mart_freshness WHERE (mart!='dm_live_activity' AND fresh_at < now()-INTERVAL 26 HOUR) OR (mart='dm_live_activity' AND fresh_at < now()-INTERVAL 15 MINUTE)"
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0412\u0438\u0442\u0440\u0438\u043d\u0430 \u0443\u0441\u0442\u0430\u0440\u0435\u043b\u0430"}
+        labels: {severity: warning}
+      - uid: scipulse-dq-failed
+        title: DqFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: table
+              editorType: sql
+              format: 1
+              rawSql: "SELECT count() AS value FROM v_dq_last_run WHERE success=0 AND severity='error'"
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u041f\u0440\u043e\u0432\u0430\u043b \u043f\u0440\u043e\u0432\u0435\u0440\u043e\u043a \u043a\u0430\u0447\u0435\u0441\u0442\u0432\u0430 \u0432 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u043c \u043f\u0440\u043e\u0433\u043e\u043d\u0435"}
+        labels: {severity: warning}
+      - uid: scipulse-recon-mismatch
+        title: ReconMismatch
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: table
+              editorType: sql
+              format: 1
+              rawSql: "SELECT count() AS value FROM v_recon_24h WHERE status!='ok'"
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0420\u0430\u0441\u0445\u043e\u0436\u0434\u0435\u043d\u0438\u0435 bronze \u0438 ClickHouse \u0437\u0430 24 \u0447\u0430\u0441\u0430"}
+        labels: {severity: warning}
+
+      # TZ 9.2: no successful pass of a source for 2 h. The gauge exists only after a successful online pass, so an offline stand has no series: noData OK.
+      - uid: scipulse-source-stale
+        title: SourceStale
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "time() - harvester_last_success_timestamp_seconds"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [7200]}
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0418\u0441\u0442\u043e\u0447\u043d\u0438\u043a \u0434\u0430\u0432\u043d\u043e \u043d\u0435 \u0441\u043e\u0431\u0438\u0440\u0430\u043b\u0441\u044f \u0443\u0441\u043f\u0435\u0448\u043d\u043e (\u0431\u043e\u043b\u044c\u0448\u0435 2 \u0447)"}
+        labels: {severity: warning}
+
+      # TZ 9.2: no new messages in raw.papers.* for 6 h. increase() extrapolates, so "equals 0" is checked as < 1.
+      - uid: scipulse-no-new-papers
+        title: NoNewPapers
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: "sum(increase(kafka_topic_partition_current_offset{topic=~\"raw\\\\.papers\\\\..*\"}[6h]))"
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0417\u0430 6 \u0447 \u0432 raw.papers.* \u043d\u0435 \u043f\u0440\u0438\u0448\u043b\u043e \u043d\u0438 \u043e\u0434\u043d\u043e\u0439 \u0441\u0442\u0430\u0442\u044c\u0438"}
+        labels: {severity: warning}
+
+      # TZ 9.2: a task of the last run of a DAG has status failed (v_etl_last_run).
+      - uid: scipulse-etl-run-failed
+        title: EtlRunFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: table
+              editorType: sql
+              format: 1
+              rawSql: "SELECT count() AS value FROM v_etl_last_run WHERE status='failed'"
+          - refId: B
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        annotations: {summary: "\u0412 \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435 DAG \u0435\u0441\u0442\u044c \u0443\u043f\u0430\u0432\u0448\u0430\u044f \u0437\u0430\u0434\u0430\u0447\u0430"}
+        labels: {severity: warning}

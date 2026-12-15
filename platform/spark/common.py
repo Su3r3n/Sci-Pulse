@@ -1,7 +1,11 @@
 """Shared SparkSession, Iceberg DDL, watermark, and ClickHouse JDBC/HTTP helpers."""
 
+import argparse
+import json
 import os
+import re
 from typing import Optional
+
 import requests
 from pyspark.sql import SparkSession
 
@@ -98,11 +102,110 @@ def ensure_tables(spark: SparkSession) -> None:
 
     spark.sql(
         """
+        CREATE TABLE IF NOT EXISTS lake.silver.repos (
+          repo_full_name string,
+          project_slug   string,
+          stars          int,
+          forks          int,
+          open_issues    int,
+          archived       boolean,
+          pushed_at      timestamp,
+          snapshot_date  date
+        ) USING iceberg
+        PARTITIONED BY (months(snapshot_date))
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.releases (
+          repo_full_name string,
+          tag            string,
+          name           string,
+          published_at   timestamp,
+          prerelease     boolean,
+          fetched_at     timestamp
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.code_events (
+          event_id       string,
+          type           string,
+          repo_full_name string,
+          actor_login    string,
+          created_at     timestamp,
+          replayed_at    timestamp
+        ) USING iceberg
+        PARTITIONED BY (days(created_at))
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.silver.software_records (
+          record_doi          string,
+          concept_doi         string,
+          version             string,
+          title               string,
+          published_at        timestamp,
+          related_identifiers array<struct<relation: string, scheme: string, identifier: string>>,
+          repo_full_name      string
+        ) USING iceberg
+        """
+    )
+
+    link_cols = """
+          paper_key      string,
+          repo_full_name string,
+          rule           string,
+          confidence     double,
+          evidence       string,
+          linked_at      timestamp"""
+    spark.sql(f"CREATE TABLE IF NOT EXISTS lake.silver.paper_repo_links ({link_cols}\n        ) USING iceberg")
+    spark.sql(
+        f"CREATE TABLE IF NOT EXISTS lake.silver.paper_repo_links_review ({link_cols},\n          review_status string\n        ) USING iceberg"
+    )
+
+    spark.sql(
+        """
         CREATE TABLE IF NOT EXISTS lake.ops.job_watermarks (
           job          string,
           source_table string,
           snapshot_id  bigint,
           updated_at   timestamp
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.ops.dq_results (
+          run_id      string,
+          dag_run_id  string,
+          suite       string,
+          expectation string,
+          severity    string,
+          success     boolean,
+          observed    string,
+          ts          timestamp
+        ) USING iceberg
+        """
+    )
+
+    spark.sql(
+        """
+        CREATE TABLE IF NOT EXISTS lake.ops.reconciliation (
+          run_id     string,
+          topic      string,
+          hour       timestamp,
+          bronze_cnt bigint,
+          ch_cnt     bigint,
+          diff       bigint,
+          status     string,
+          checked_at timestamp
         ) USING iceberg
         """
     )
@@ -164,23 +267,35 @@ def ch_jdbc_props() -> dict:
     }
 
 
-def ch_http_exec(sql: str) -> None:
-    """Execute a DDL/DML statement against ClickHouse HTTP interface."""
+def _ch_post(data: bytes, params: dict, timeout: int) -> requests.Response:
+    """POST to the ClickHouse HTTP interface as spark_writer. The only place with connection settings."""
     ch_host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
     ch_port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
     ch_db = os.getenv("CLICKHOUSE_DB", "scipulse")
     user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
     password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
-
-    resp = requests.post(
+    return requests.post(
         f"http://{ch_host}:{ch_port}/",
-        params={"database": ch_db},
-        data=sql.encode("utf-8"),
+        params={"database": ch_db, **params},
+        data=data,
         auth=(user, password),
-        timeout=60,
+        timeout=timeout,
     )
+
+
+def ch_http_exec(sql: str) -> None:
+    """Execute a DDL/DML statement against ClickHouse HTTP interface."""
+    resp = _ch_post(sql.encode("utf-8"), {}, timeout=60)
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text}")
+
+
+def ch_query_rows(sql: str) -> list:
+    """Run a SELECT and return rows as dicts (JSONEachRow)."""
+    resp = _ch_post((sql + " FORMAT JSONEachRow").encode("utf-8"), {}, timeout=120)
+    if not resp.ok:
+        raise RuntimeError(f"ClickHouse HTTP error {resp.status_code}: {resp.text[:500]}")
+    return [json.loads(line) for line in resp.text.splitlines() if line.strip()]
 
 
 def ch_insert_json(table: str, rows: list) -> int:
@@ -192,22 +307,57 @@ def ch_insert_json(table: str, rows: list) -> int:
     """
     if not rows:
         return 0
-    import json
-
-    ch_host = os.getenv("CLICKHOUSE_HOST", "clickhouse")
-    ch_port = os.getenv("CLICKHOUSE_HTTP_PORT", "8123")
-    ch_db = os.getenv("CLICKHOUSE_DB", "scipulse")
-    user = os.getenv("CLICKHOUSE_SPARK_USER", "spark_writer")
-    password = os.getenv("CLICKHOUSE_SPARK_PASSWORD", "spark_writer_dev_pass")
     body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows).encode("utf-8")
-    resp = requests.post(
-        f"http://{ch_host}:{ch_port}/",
-        params={"database": ch_db, "query": f"INSERT INTO {table} FORMAT JSONEachRow"},
-        data=body,
-        auth=(user, password),
-        timeout=120,
-    )
+    resp = _ch_post(body, {"query": f"INSERT INTO {table} FORMAT JSONEachRow"}, timeout=120)
     if not resp.ok:
         raise RuntimeError(f"ClickHouse HTTP insert error {resp.status_code}: {resp.text}")
     return len(rows)
 
+
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+
+# Нижняя граница месяца в витринах: колонка month в ClickHouse типа Date (1970-01-01..2149-06-06), и JDBC-запись
+# более раннего месяца падает («Date(-365) should be between 0 and 65535»). В silver есть статьи с 1950 года
+# (thresholds.yaml); в витрины они не попадают (H4, бэкфилл OpenAlex, 2026-12-15).
+MART_MIN_DATE = "1970-01-01"
+
+
+def parse_months(value: str):
+    """argparse type for --months: 'all' -> None, otherwise a list of 'YYYY-MM' (ArgumentTypeError -> exit code 2)."""
+    value = (value or "all").strip()
+    if value == "all":
+        return None
+    months = [m.strip() for m in value.split(",") if m.strip()]
+    bad = [m for m in months if not _MONTH_RE.match(m)]
+    if bad or not months:
+        raise argparse.ArgumentTypeError(f"invalid --months {value!r}: expected 'all' or YYYY-MM[,YYYY-MM...]")
+    return months
+
+
+def ch_replace_months(
+    table: str, stage: str, result_months: list, scope_months: list, has_input: bool = False
+) -> tuple:
+    """Replace the month partitions of mart `table` from `stage` (already filled with the new rows).
+
+    result_months: 'YYYY-MM' months present in the new rows -> REPLACE PARTITION from stage.
+    scope_months: 'YYYY-MM' months recomputed by this run, or None for 'all' (then the months already in the
+    table). Scope months without rows -> DROP PARTITION, otherwise a row of a vanished link stays behind.
+    Mode 'all' (scope_months is None) with an empty result and no input (has_input False) drops nothing:
+    a transient empty read must not wipe the mart. Explicit scope months are always dropped when empty.
+    Returns (replaced, dropped) as lists of partition ids (YYYYMM).
+    """
+    ym = lambda m: m.replace("-", "")[:6]  # noqa: E731
+    if scope_months is None and not result_months and not has_input:
+        print(f"warn: empty result for scope 'all' in {table}; partitions are not dropped")
+        return [], []
+    replaced = sorted({ym(m) for m in result_months})
+    if scope_months is None:
+        scope = {str(r["ym"]) for r in ch_query_rows(f"SELECT DISTINCT toYYYYMM(month) AS ym FROM scipulse.{table}")}
+    else:
+        scope = {ym(m) for m in scope_months}
+    dropped = sorted(scope - set(replaced))
+    for p in replaced:
+        ch_http_exec(f"ALTER TABLE scipulse.{table} REPLACE PARTITION '{p}' FROM scipulse.{stage}")
+    for p in dropped:
+        ch_http_exec(f"ALTER TABLE scipulse.{table} DROP PARTITION '{p}'")
+    return replaced, dropped

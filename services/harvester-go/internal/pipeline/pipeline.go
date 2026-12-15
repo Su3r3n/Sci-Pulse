@@ -13,12 +13,21 @@ type RouteResult struct {
 	Key   string
 	Paper *Paper
 	DLQ   *DLQEnvelope
+
+	// Record is the mapped code record (*RepoSnapshot, *Release or *SoftwareRecord); RecordName is
+	// its full Avro name. Source is the source of the raw record. They are empty for papers.
+	Record     any
+	RecordName string
+	Source     string
 }
 
 // Process runs map -> validate -> route on a RawRecord.
 func Process(raw source.RawRecord, now time.Time) RouteResult {
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	if raw.Source == "github" || raw.Source == "zenodo" {
+		return processCode(raw, now)
 	}
 	originalTopic := RawTopicForSource(raw.Source)
 

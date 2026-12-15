@@ -1,0 +1,174 @@
+{
+  "uid": "scipulse-hep-software-impact",
+  "title": "HEP software impact",
+  "tags": [
+    "scipulse"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "time": {
+    "from": "now-10y",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Projects",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT project_slug, any(project_name) AS project, any(priority) AS priority, any(status) AS status, sum(linked_papers) AS linked_papers, sum(cited_total) AS cited_total, sum(releases) AS releases, sum(activity_events) AS activity_events FROM v_hep_software_impact WHERE $__timeFilter(month) GROUP BY project_slug ORDER BY linked_papers DESC, releases DESC",
+          "queryType": "table",
+          "editorType": "sql",
+          "format": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Linked papers per month",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT toDateTime(month) AS time, project_slug, sum(linked_papers) AS linked_papers FROM v_hep_software_impact WHERE $__timeFilter(month) GROUP BY time, project_slug ORDER BY time",
+          "queryType": "timeseries",
+          "editorType": "sql",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Releases per month",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT toDateTime(month) AS time, project_slug, sum(releases) AS releases FROM v_hep_software_impact WHERE $__timeFilter(month) GROUP BY time, project_slug ORDER BY time",
+          "queryType": "timeseries",
+          "editorType": "sql",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Activity events per month",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT toDateTime(month) AS time, project_slug, sum(activity_events) AS activity_events FROM v_hep_software_impact WHERE $__timeFilter(month) GROUP BY time, project_slug ORDER BY time",
+          "queryType": "timeseries",
+          "editorType": "sql",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Top institutions of linked papers",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT project_slug, arrayJoin(top_institutions) AS institution, count() AS months FROM v_hep_software_impact WHERE $__timeFilter(month) GROUP BY project_slug, institution ORDER BY months DESC LIMIT 30",
+          "queryType": "table",
+          "editorType": "sql",
+          "format": 1
+        }
+      ]
+    }
+  ]
+}

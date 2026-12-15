@@ -1,0 +1,305 @@
+// Tester probes for the C4/C5 pipeline (mapper_github.go, mapper_zenodo.go, routing helpers), written
+// BEFORE the implementation from docs/plans/wave2-s4-spec-part1.md, section 1 ("pipeline") and section 4.
+//
+// Not compiled in the tests/ module (.tmpl); tests/test_harvester_code_probes.py injects it into
+// internal/pipeline with `go test -overlay`.
+//
+// Record fields are read by their `avro:` tags through reflection, so the probe does not depend on
+// the Go field names chosen by the coder (only on the contracts/*.avsc field names).
+// Assumed: RecordRelease = "org.scipulse.v1.Release"; RouteResult.Source = raw.Source.
+package pipeline
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
+)
+
+var tpFixtures = filepath.Join("..", "..", "..", "..", "data", "cache")
+
+var tpFetched = time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+
+func tpRead(t *testing.T, rel string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(tpFixtures, rel))
+	if err != nil {
+		t.Fatalf("fixture %s: %v", rel, err)
+	}
+	return b
+}
+
+func tpReleases(t *testing.T) []json.RawMessage {
+	t.Helper()
+	var arr []json.RawMessage
+	if err := json.Unmarshal(tpRead(t, "github/02_releases_scikit-hep_awkward.json"), &arr); err != nil {
+		t.Fatal(err)
+	}
+	return arr
+}
+
+func tpZenodoHits(t *testing.T, rel string) []json.RawMessage {
+	t.Helper()
+	var page struct {
+		Hits struct {
+			Hits []json.RawMessage `json:"hits"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(tpRead(t, rel), &page); err != nil {
+		t.Fatal(err)
+	}
+	return page.Hits.Hits
+}
+
+// tpAvro returns the value of the struct field tagged avro:"name" (pointers dereferenced, nil stays nil).
+func tpAvro(t *testing.T, rec any, name string) any {
+	t.Helper()
+	v := reflect.ValueOf(rec)
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			t.Fatalf("nil record")
+		}
+		v = v.Elem()
+	}
+	for i := 0; i < v.NumField(); i++ {
+		if strings.Split(v.Type().Field(i).Tag.Get("avro"), ",")[0] != name {
+			continue
+		}
+		f := v.Field(i)
+		if f.Kind() == reflect.Pointer {
+			if f.IsNil() {
+				return nil
+			}
+			f = f.Elem()
+		}
+		switch f.Kind() {
+		case reflect.Int, reflect.Int32, reflect.Int64:
+			return f.Int()
+		}
+		return f.Interface()
+	}
+	t.Fatalf("%T has no field tagged avro:%q", rec, name)
+	return nil
+}
+
+func tpWant(t *testing.T, rec any, name string, want any) {
+	t.Helper()
+	got := tpAvro(t, rec, name)
+	if wt, ok := want.(time.Time); ok {
+		gt, ok := got.(time.Time)
+		if !ok || !gt.Equal(wt) {
+			t.Fatalf("%s=%v, want %v", name, got, wt)
+		}
+		return
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s=%#v, want %#v", name, got, want)
+	}
+}
+
+func tpProcess(src, kind, id string, body []byte) RouteResult {
+	return Process(source.RawRecord{Source: src, Kind: kind, ID: id, Body: body, Fetched: tpFetched}, tpFetched)
+}
+
+func tpWantDLQ(t *testing.T, res RouteResult, reason string) {
+	t.Helper()
+	if res.DLQ == nil || res.Record != nil || res.Paper != nil {
+		t.Fatalf("want DLQ %s, got %+v", reason, res)
+	}
+	if res.Topic != DLQTopicCode || res.DLQ.Reason != reason {
+		t.Fatalf("topic=%q reason=%q, want %q/%q (dlq=%+v)", res.Topic, res.DLQ.Reason, DLQTopicCode, reason, res.DLQ)
+	}
+}
+
+func TestProbeCodeConstantsAndTopics(t *testing.T) {
+	if ReasonHTTP404 != "http_404" || DLQTopicCode != "dlq.code" {
+		t.Fatalf("ReasonHTTP404=%q DLQTopicCode=%q", ReasonHTTP404, DLQTopicCode)
+	}
+	if RecordRepoSnapshot != "org.scipulse.v1.RepoSnapshot" || RecordRelease != "org.scipulse.v1.Release" ||
+		RecordSoftware != "org.scipulse.v1.SoftwareRecord" {
+		t.Fatalf("record names: %q %q %q", RecordRepoSnapshot, RecordRelease, RecordSoftware)
+	}
+	for in, want := range map[string]string{
+		"github": "raw.code.github", "zenodo": "raw.code.zenodo", "gharchive": "raw.code.events",
+		"openalex": "raw.papers.openalex", "arxiv": "raw.papers.arxiv", "inspire": "raw.papers.inspire",
+	} {
+		if got := RawTopicFor(in); got != want {
+			t.Fatalf("RawTopicFor(%q)=%q, want %q", in, got, want)
+		}
+	}
+	if RawTopicForSource("github") != "raw.papers.github" {
+		t.Fatalf("RawTopicForSource must not change")
+	}
+	for in, want := range map[string]string{
+		"raw.code.github": "dlq.code", "raw.code.zenodo": "dlq.code", "raw.code.events": "dlq.code",
+		"raw.papers.openalex": "dlq.papers", "raw.papers.arxiv": "dlq.papers",
+	} {
+		if got := DLQTopicFor(in); got != want {
+			t.Fatalf("DLQTopicFor(%q)=%q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestProbeGitHubRepoGolden(t *testing.T) {
+	res := tpProcess("github", "repo", "scikit-hep/awkward", tpRead(t, "github/01_repo_scikit-hep_awkward.json"))
+	if res.DLQ != nil || res.Paper != nil || res.Record == nil {
+		t.Fatalf("want a RepoSnapshot, got %+v (dlq=%+v)", res, res.DLQ)
+	}
+	if _, ok := res.Record.(*RepoSnapshot); !ok {
+		t.Fatalf("Record type %T, want *RepoSnapshot", res.Record)
+	}
+	if res.Topic != "raw.code.github" || res.Key != "scikit-hep/awkward" || res.RecordName != RecordRepoSnapshot || res.Source != "github" {
+		t.Fatalf("topic=%q key=%q record=%q source=%q", res.Topic, res.Key, res.RecordName, res.Source)
+	}
+	tpWant(t, res.Record, "repo_full_name", "scikit-hep/awkward")
+	tpWant(t, res.Record, "stars", int64(873))
+	tpWant(t, res.Record, "forks", int64(92))
+	tpWant(t, res.Record, "open_issues", int64(147))
+	tpWant(t, res.Record, "archived", false)
+	tpWant(t, res.Record, "pushed_at", time.Date(2026, 12, 9, 17, 42, 11, 0, time.UTC))
+	tpWant(t, res.Record, "snapshot_at", tpFetched)
+}
+
+func TestProbeGitHubRepoErrors(t *testing.T) {
+	tpWantDLQ(t, tpProcess("github", "repo", "o/r", []byte(`{"full_name":"","stargazers_count":1,"forks_count":0,"open_issues_count":0,"archived":false,"pushed_at":"2026-12-01T00:00:00Z"}`)), ReasonMissingSourceID)
+	res := tpProcess("github", "repo", "o/r", []byte(`{"full_name":"o/r","stargazers_count":1,"forks_count":0,"open_issues_count":0,"archived":false,"pushed_at":null}`))
+	tpWantDLQ(t, res, ReasonParseError)
+	if res.DLQ.Stage != StageMap {
+		t.Fatalf("pushed_at null: stage=%q, want map", res.DLQ.Stage)
+	}
+	tpWantDLQ(t, tpProcess("github", "repo", "o/r", []byte(`{"full_name":"o/r","pushed_at":"yesterday"}`)), ReasonParseError)
+}
+
+func TestProbeGitHubReleaseGolden(t *testing.T) {
+	rels := tpReleases(t)
+	res := tpProcess("github", "release", "", rels[0])
+	if res.DLQ != nil || res.Record == nil {
+		t.Fatalf("want a Release, got %+v (dlq=%+v)", res, res.DLQ)
+	}
+	if _, ok := res.Record.(*Release); !ok {
+		t.Fatalf("Record type %T, want *Release", res.Record)
+	}
+	if res.Topic != "raw.code.github" || res.Key != "scikit-hep/awkward" || res.RecordName != RecordRelease {
+		t.Fatalf("topic=%q key=%q record=%q", res.Topic, res.Key, res.RecordName)
+	}
+	tpWant(t, res.Record, "repo_full_name", "scikit-hep/awkward")
+	tpWant(t, res.Record, "tag", "v2.7.1")
+	tpWant(t, res.Record, "name", "Version 2.7.1")
+	tpWant(t, res.Record, "published_at", time.Date(2026, 11, 28, 14, 20, 45, 0, time.UTC))
+	tpWant(t, res.Record, "prerelease", false)
+	tpWant(t, res.Record, "fetched_at", tpFetched)
+
+	pre := tpProcess("github", "release", "", rels[1])
+	if pre.Record == nil {
+		t.Fatalf("prerelease with null name must be valid: %+v", pre.DLQ)
+	}
+	tpWant(t, pre.Record, "name", nil)
+	tpWant(t, pre.Record, "prerelease", true)
+}
+
+func TestProbeGitHubReleaseErrors(t *testing.T) {
+	tpWantDLQ(t, tpProcess("github", "release", "", tpReleases(t)[2]), ReasonMissingPublishedAt) // draft
+	tpWantDLQ(t, tpProcess("github", "release", "", []byte(`{"url":"https://api.github.com/repos/o/r/releases/1","tag_name":"","published_at":"2026-11-01T00:00:00Z","prerelease":false}`)), ReasonMissingSourceID)
+	tpWantDLQ(t, tpProcess("github", "release", "", []byte(`{"url":"https://example.org/nope","tag_name":"v1","published_at":"2026-11-01T00:00:00Z","prerelease":false}`)), ReasonParseError)
+}
+
+func TestProbeGitHubFetch404AndParseErrorGoToDLQCode(t *testing.T) {
+	res := Process(source.RawRecord{
+		Source: "github", Kind: "repo", ID: "o/missing", Body: []byte(`{"message":"Not Found"}`),
+		Fetched: tpFetched, FetchReason: "http_404", ParseError: errors.New("http 404"),
+	}, tpFetched)
+	tpWantDLQ(t, res, ReasonHTTP404)
+	if res.DLQ.Stage != StageFetch || res.DLQ.Source != "github" || res.DLQ.OriginalTopic != "raw.code.github" ||
+		res.DLQ.OriginalKey == nil || *res.DLQ.OriginalKey != "o/missing" {
+		t.Fatalf("404 envelope=%+v", res.DLQ)
+	}
+	corrupt := Process(source.RawRecord{Source: "github", Body: tpRead(t, "github/04_corrupt.json"), Fetched: tpFetched, ParseError: errors.New("unexpected EOF")}, tpFetched)
+	tpWantDLQ(t, corrupt, ReasonParseError)
+	zc := Process(source.RawRecord{Source: "zenodo", Body: tpRead(t, "zenodo/03_corrupt.json"), Fetched: tpFetched, ParseError: errors.New("unexpected EOF")}, tpFetched)
+	tpWantDLQ(t, zc, ReasonParseError)
+}
+
+func TestProbeZenodoGolden(t *testing.T) {
+	hits := tpZenodoHits(t, "zenodo/01_records.json")
+	res := tpProcess("zenodo", "record", "10.5281/zenodo.14123456", hits[0])
+	if res.DLQ != nil || res.Record == nil {
+		t.Fatalf("want SoftwareRecord, got %+v (dlq=%+v)", res, res.DLQ)
+	}
+	if _, ok := res.Record.(*SoftwareRecord); !ok {
+		t.Fatalf("Record type %T, want *SoftwareRecord", res.Record)
+	}
+	if res.Topic != "raw.code.zenodo" || res.Key != "10.5281/zenodo.14123456" || res.RecordName != RecordSoftware || res.Source != "zenodo" {
+		t.Fatalf("topic=%q key=%q record=%q source=%q", res.Topic, res.Key, res.RecordName, res.Source)
+	}
+	tpWant(t, res.Record, "record_doi", "10.5281/zenodo.14123456")
+	tpWant(t, res.Record, "concept_doi", "10.5281/zenodo.4341376")
+	tpWant(t, res.Record, "version", "v2.7.1")
+	tpWant(t, res.Record, "title", "scikit-hep/awkward: Version 2.7.1")
+	tpWant(t, res.Record, "published_at", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
+	tpWant(t, res.Record, "repo_full_name", "scikit-hep/awkward") // /tree/v2.7.1 cut off
+	ris := reflect.ValueOf(tpAvro(t, res.Record, "related_identifiers"))
+	if ris.Len() != 1 {
+		t.Fatalf("related_identifiers len=%d", ris.Len())
+	}
+	ri := ris.Index(0).Interface()
+	tpWant(t, ri, "relation", "isSupplementTo")
+	tpWant(t, ri, "scheme", "url")
+	tpWant(t, ri, "identifier", "https://github.com/scikit-hep/awkward/tree/v2.7.1")
+}
+
+func TestProbeZenodoRelationTypeAndNoGitHub(t *testing.T) {
+	res := tpProcess("zenodo", "record", "10.5281/zenodo.13900001", tpZenodoHits(t, "zenodo/01_records.json")[1])
+	if res.Record == nil {
+		t.Fatalf("dlq=%+v", res.DLQ)
+	}
+	tpWant(t, res.Record, "repo_full_name", nil)
+	ri := reflect.ValueOf(tpAvro(t, res.Record, "related_identifiers")).Index(0).Interface()
+	tpWant(t, ri, "relation", "issupplementto") // InvenioRDM relation_type.id
+	tpWant(t, ri, "scheme", "doi")
+}
+
+func TestProbeZenodoGitSuffixStripped(t *testing.T) {
+	res := tpProcess("zenodo", "record", "10.5281/zenodo.13500010", tpZenodoHits(t, "zenodo/01_records.json")[2])
+	if res.Record == nil {
+		t.Fatalf("dlq=%+v", res.DLQ)
+	}
+	tpWant(t, res.Record, "repo_full_name", "scikit-hep/uproot5")
+}
+
+func TestProbeZenodoNormalizesDOI(t *testing.T) {
+	body := []byte(`{"doi":"https://doi.org/10.5281/ZENODO.77","metadata":{"title":"T","publication_date":"2026-01-02"},"updated":"2026-01-02T00:00:00+00:00"}`)
+	res := tpProcess("zenodo", "record", "https://doi.org/10.5281/ZENODO.77", body)
+	if res.Record == nil {
+		t.Fatalf("dlq=%+v", res.DLQ)
+	}
+	tpWant(t, res.Record, "record_doi", "10.5281/zenodo.77")
+	if res.Key != "10.5281/zenodo.77" {
+		t.Fatalf("key=%q", res.Key)
+	}
+	if reflect.ValueOf(tpAvro(t, res.Record, "related_identifiers")).Len() != 0 {
+		t.Fatalf("no related_identifiers must give an empty array")
+	}
+}
+
+func TestProbeZenodoErrors(t *testing.T) {
+	inv := tpZenodoHits(t, "zenodo/02_invalid_records.json")
+	tpWantDLQ(t, tpProcess("zenodo", "record", "", inv[0]), ReasonMissingSourceID)
+	tpWantDLQ(t, tpProcess("zenodo", "record", "10.5281/zenodo.14000002", inv[1]), ReasonMissingTitle)
+	tpWantDLQ(t, tpProcess("zenodo", "record", "abc", []byte(`{"doi":"abc","metadata":{"title":"T","publication_date":"2026-01-02"}}`)), ReasonBadDOI)
+	tpWantDLQ(t, tpProcess("zenodo", "record", "10.5281/zenodo.9", []byte(`{"doi":"10.5281/zenodo.9","metadata":{"title":"T","publication_date":""}}`)), ReasonMissingPublishedAt)
+}
+
+func TestProbePaperPathStillUsesDLQPapers(t *testing.T) {
+	for _, src := range []string{"openalex", "inspire", "arxiv"} {
+		res := Process(source.RawRecord{Source: src, ID: "x", Body: []byte(`{"broken`), Fetched: tpFetched, ParseError: errors.New("eof")}, tpFetched)
+		if res.Topic != "dlq.papers" || res.DLQ == nil || res.DLQ.OriginalTopic != "raw.papers."+src {
+			t.Fatalf("%s: topic=%q dlq=%+v", src, res.Topic, res.DLQ)
+		}
+	}
+}

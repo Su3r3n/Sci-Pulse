@@ -1,0 +1,7 @@
+paper_key,repo_full_name,rule,label,note
+doi:10.1/a,root-project/root,R1,1,link in comments
+doi:10.1/b,root-project/root,R1,1,
+doi:10.1/c,cms-sw/cmssw,R1,0,"wrong repo, same org"
+doi:10.1/d,scikit-hep/awkward,R2,1,zenodo isSupplementTo
+doi:10.1/e,scikit-hep/awkward,R2,,not labeled yet
+doi:10.1/f,root-project/root,R3,0,root-like word

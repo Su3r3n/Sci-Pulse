@@ -281,6 +281,47 @@ func TestOrderedSourceCommitsCursorAfterEveryAckedBatch(t *testing.T) {
 	}
 }
 
+func validCounterSum(t *testing.T, reg *prometheus.Registry) int64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	var sum float64
+	for _, mf := range mfs {
+		if mf.GetName() != "harvester_valid_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			sum += m.GetCounter().GetValue()
+		}
+	}
+	return int64(sum)
+}
+
+// An --once run prints ValidCount() as rows_out=<n>; it has to equal the number of valid records that the
+// harvester_valid_total counter counted, otherwise ops_pipeline_runs would get a wrong number for harvest.
+func TestRunOnceValidCountMatchesTheValidCounter(t *testing.T) {
+	st := state.NewMemoryStore()
+	sk := &spySink{st: st, source: "openalex", scope: "default"}
+	src := &stubSource{name: "openalex", ordered: true, records: cursorRecords("W", 5)}
+	reg := prometheus.NewRegistry()
+
+	r := New([]source.Source{src}, nil, st, sk, metrics.New(reg), nil, Config{BatchSize: 2})
+	if got := r.ValidCount(); got != 0 {
+		t.Fatalf("ValidCount before a run = %d, want 0", got)
+	}
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if r.ValidCount() == 0 {
+		t.Fatal("ValidCount = 0 after a run over 5 records: the test would prove nothing")
+	}
+	if got, want := r.ValidCount(), validCounterSum(t, reg); got != want {
+		t.Fatalf("ValidCount = %d, harvester_valid_total = %d: they must be equal", got, want)
+	}
+}
+
 func TestUnorderedSourceCommitsCursorOnlyAfterWholeJob(t *testing.T) {
 	st := state.NewMemoryStore()
 	if err := st.SaveCursor(context.Background(), state.Cursor{Source: "arxiv", Scope: "cs", CursorValue: "2026-11-01"}); err != nil {
@@ -414,5 +455,63 @@ func TestOfflineRunDoesNotPersistCursors(t *testing.T) {
 	}
 	if _, ok, err := st.GetCursor(context.Background(), "arxiv", "default"); err != nil || ok {
 		t.Fatalf("offline run must not save a cursor: ok=%v err=%v", ok, err)
+	}
+}
+
+// A pass without records and without an earlier cursor has nothing to save, yet it succeeded:
+// last_error left by an earlier failed pass must not stay (H2 finding: rucio/xrootd in Zenodo).
+func TestEmptyPassClearsLastErrorWithoutCursor(t *testing.T) {
+	st := state.NewMemoryStore()
+	ctx := context.Background()
+	if err := st.RecordError(ctx, "openalex", "default", "HTTP 500"); err != nil {
+		t.Fatal(err)
+	}
+	src := &stubSource{name: "openalex", ordered: true}
+	r := New([]source.Source{src}, nil, st, &mockSink{}, metrics.New(prometheus.NewRegistry()), nil, Config{BatchSize: 2})
+	if err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	cur, ok, err := st.GetCursor(ctx, "openalex", "default")
+	if err != nil || !ok {
+		t.Fatalf("cursor row: ok=%v err=%v", ok, err)
+	}
+	if cur.LastError != nil || cur.CursorValue != "" {
+		t.Fatalf("after an empty pass: last_error=%v cursor=%q, want nil and empty", cur.LastError, cur.CursorValue)
+	}
+}
+
+// An ordered source with no new records keeps its cursor, but the pass counts as a success.
+func TestOrderedEmptyPassRefreshesSuccessAndClearsError(t *testing.T) {
+	st := state.NewMemoryStore()
+	ctx := context.Background()
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := st.SaveCursor(ctx, state.Cursor{Source: "openalex", Scope: "default", CursorValue: "2026-11-05", LastSuccessAt: &old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordError(ctx, "openalex", "default", "HTTP 500"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	src := &stubSource{name: "openalex", ordered: true}
+	r := New([]source.Source{src}, nil, st, &mockSink{}, metrics.New(prometheus.NewRegistry()), nil,
+		Config{BatchSize: 2, Now: func() time.Time { return now }})
+	if err := r.RunOnce(ctx); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	cur, _, _ := st.GetCursor(ctx, "openalex", "default")
+	if cur.CursorValue != "2026-11-05" || cur.LastError != nil || cur.LastSuccessAt == nil || !cur.LastSuccessAt.Equal(now) {
+		t.Fatalf("cursor=%q last_error=%v last_success=%v, want 2026-11-05, nil, %v", cur.CursorValue, cur.LastError, cur.LastSuccessAt, now)
+	}
+}
+
+func TestFailedPassKeepsLastError(t *testing.T) {
+	st := state.NewMemoryStore()
+	ctx := context.Background()
+	src := &stubSource{name: "openalex", ordered: true, scopeErr: map[string]error{"default": errors.New("HTTP 500")}}
+	r := New([]source.Source{src}, nil, st, &mockSink{}, metrics.New(prometheus.NewRegistry()), nil, Config{BatchSize: 2})
+	_ = r.RunOnce(ctx)
+	cur, ok, _ := st.GetCursor(ctx, "openalex", "default")
+	if !ok || cur.LastError == nil {
+		t.Fatalf("failed pass must record last_error: ok=%v cur=%+v", ok, cur)
 	}
 }

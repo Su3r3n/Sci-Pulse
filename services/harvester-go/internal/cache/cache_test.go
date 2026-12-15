@@ -85,3 +85,42 @@ func TestDiskCacheListRawFixtures(t *testing.T) {
 		t.Fatalf("item 1 mismatch: %q", items[1])
 	}
 }
+
+func TestOfflineListIgnoresLiveSubfolder(t *testing.T) {
+	root := t.TempDir()
+	fixtures := NewDiskCache(root)
+	if err := os.MkdirAll(filepath.Join(root, "arxiv"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "arxiv", "01_fixture.xml"), []byte("<fixture/>"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	live := NewDiskCache(LiveDir(root))
+	if err := live.Put("arxiv", "https://export.arxiv.org/oai2?set=cs", []byte("<live/>")); err != nil {
+		t.Fatalf("live Put: %v", err)
+	}
+	if err := live.Put("openalex", "https://api.openalex.org/works?page=1", []byte(`{"live":true}`)); err != nil {
+		t.Fatalf("live Put: %v", err)
+	}
+
+	pages, err := fixtures.List("arxiv")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(pages) != 1 || string(pages[0]) != "<fixture/>" {
+		t.Fatalf("offline must read only the fixture, got %d payloads", len(pages))
+	}
+	if pages, err := fixtures.List("openalex"); err != nil || len(pages) != 0 {
+		t.Fatalf("offline must not see live openalex payloads: pages=%d err=%v", len(pages), err)
+	}
+
+	// The live store reads back what it wrote, under live/<source>/.
+	body, ok, err := live.Get("arxiv", "https://export.arxiv.org/oai2?set=cs")
+	if err != nil || !ok || string(body) != "<live/>" {
+		t.Fatalf("live Get: ok=%v err=%v body=%q", ok, err, body)
+	}
+	if _, err := os.Stat(filepath.Join(root, "live", "arxiv")); err != nil {
+		t.Fatalf("expected live/arxiv folder: %v", err)
+	}
+}

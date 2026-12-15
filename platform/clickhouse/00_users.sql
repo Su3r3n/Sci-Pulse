@@ -18,6 +18,9 @@ GRANT SELECT ON scipulse.v_repos_current TO grafana_ro;
 GRANT SELECT ON scipulse.v_institutions_current TO grafana_ro;
 GRANT SELECT ON scipulse.v_project_institutions_current TO grafana_ro;
 GRANT SELECT ON scipulse.v_mart_freshness TO grafana_ro;
+GRANT SELECT ON scipulse.v_etl_last_run TO grafana_ro;
+GRANT SELECT ON scipulse.v_dq_last_run TO grafana_ro;
+GRANT SELECT ON scipulse.v_recon_24h TO grafana_ro;
 GRANT SELECT ON scipulse.ops_pipeline_runs TO grafana_ro;
 GRANT SELECT ON scipulse.ops_dlq_events TO grafana_ro;
 GRANT SELECT ON scipulse.ops_dq_results TO grafana_ro;
@@ -40,6 +43,7 @@ GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.dm_research_trends_stage TO sp
 GRANT SELECT, INSERT, ALTER ON scipulse.dm_hep_software_impact TO spark_writer;
 GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.dm_hep_software_impact_stage TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.live_papers_1m TO spark_writer;
+GRANT SELECT, INSERT, ALTER, TRUNCATE ON scipulse.live_papers_1m_repair_stage TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_pipeline_runs TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_dq_results TO spark_writer;
 GRANT SELECT, INSERT, ALTER ON scipulse.ops_reconciliation TO spark_writer;

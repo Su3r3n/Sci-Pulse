@@ -14,6 +14,7 @@ type Source interface {
 
 // Job describes a unit of harvest work (by project or general topics).
 type Job struct {
+	Source   string   // source the job belongs to; set by scheduler.Build, empty means "any"
 	Project  string   // slug from registry; empty for general topics
 	Topics   []string // topics or OAI-PMH sets
 	Keywords []string // search keywords
@@ -40,6 +41,13 @@ type RawRecord struct {
 	Fetched    time.Time // fetch timestamp
 	Cursor     string    // candidate cursor value after this record is confirmed
 	ParseError error     // non-nil when a single record failed to parse (goes to DLQ)
+
+	// Kind is the record type within a source: "repo" or "release" for github, "record" for zenodo;
+	// empty for papers.
+	Kind string
+	// FetchReason is the DLQ code of a failed fetch of one record (for example "http_404").
+	// It is set together with ParseError.
+	FetchReason string
 
 	// Err, when non-nil, is terminal: the source stopped early (HTTP error, exhausted
 	// retries, broken pagination). The runner fails the job, keeps the cursor where

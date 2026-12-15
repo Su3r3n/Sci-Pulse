@@ -14,6 +14,9 @@ import pytest
 
 ICEBERG_JAR = os.environ.get("ICEBERG_JAR") or next(iter(glob.glob("/opt/spark/jars/iceberg-spark-runtime*.jar")), None)
 HAS_ICEBERG = bool(ICEBERG_JAR and Path(ICEBERG_JAR).exists())
+SPARK_AVRO_JAR = os.environ.get("SPARK_AVRO_JAR") or next(iter(glob.glob("/opt/spark/jars/spark-avro*.jar")), None)
+HAS_AVRO = bool(SPARK_AVRO_JAR and Path(SPARK_AVRO_JAR).exists())
+JARS = ",".join(j for j, ok in ((ICEBERG_JAR, HAS_ICEBERG), (SPARK_AVRO_JAR, HAS_AVRO)) if ok)
 
 
 @pytest.fixture(scope="session")
@@ -27,7 +30,7 @@ def spark(tmp_path_factory):
     )
     if HAS_ICEBERG:
         builder = (
-            builder.config("spark.jars", ICEBERG_JAR)
+            builder.config("spark.jars", JARS)
             .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
             .config("spark.sql.catalog.lake", "org.apache.iceberg.spark.SparkCatalog")
             .config("spark.sql.catalog.lake.type", "hadoop")

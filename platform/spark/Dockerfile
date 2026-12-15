@@ -4,6 +4,8 @@ USER root
 
 ENV SPARK_HOME=/opt/spark
 ENV IVY_DIR=/tmp/.ivy2
+# JVM and Python in UTC: JDBC writes of timestamps follow the JVM zone (reconcile.py --repair stage).
+ENV TZ=UTC
 
 # Download Iceberg, Kafka, Avro, S3A, Postgres JDBC, and ClickHouse JDBC jars
 RUN mkdir -p /opt/spark/jars/extra && \

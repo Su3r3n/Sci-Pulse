@@ -1,6 +1,9 @@
 package pipeline
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // DLQ reason codes from §3.3.
 const (
@@ -12,6 +15,7 @@ const (
 	ReasonFuturePublishedAt  = "future_published_at"
 	ReasonNoAuthors          = "no_authors"
 	ReasonSchemaError        = "schema_error"
+	ReasonHTTP404            = "http_404"
 )
 
 // DLQ stages matching contracts/dlq_envelope.v1.avsc.
@@ -26,6 +30,37 @@ const (
 
 // DLQTopicPapers is the Kafka topic for paper dead-letter events.
 const DLQTopicPapers = "dlq.papers"
+
+// DLQTopicCode is the Kafka topic for code-source (github, zenodo, gharchive) dead-letter events.
+const DLQTopicCode = "dlq.code"
+
+// Full Avro record names of the code contracts (used for TopicRecordNameStrategy subjects).
+const (
+	RecordRepoSnapshot = "org.scipulse.v1.RepoSnapshot"
+	RecordRelease      = "org.scipulse.v1.Release"
+	RecordSoftware     = "org.scipulse.v1.SoftwareRecord"
+)
+
+// RawTopicFor returns the raw topic of a source: raw.code.* for code sources, raw.papers.<source> otherwise.
+func RawTopicFor(source string) string {
+	switch source {
+	case "github":
+		return "raw.code.github"
+	case "zenodo":
+		return "raw.code.zenodo"
+	case "gharchive":
+		return "raw.code.events"
+	}
+	return RawTopicForSource(source)
+}
+
+// DLQTopicFor returns dlq.code for raw.code.* topics and dlq.papers otherwise.
+func DLQTopicFor(rawTopic string) string {
+	if strings.HasPrefix(rawTopic, "raw.code.") {
+		return DLQTopicCode
+	}
+	return DLQTopicPapers
+}
 
 // RawTopicForSource returns raw.papers.<source>.
 func RawTopicForSource(source string) string {
@@ -62,6 +97,45 @@ type Author struct {
 type Link struct {
 	URL  string `avro:"url"`
 	Kind string `avro:"kind"`
+}
+
+// RepoSnapshot matches contracts/repo_snapshot.v1.avsc (org.scipulse.v1.RepoSnapshot).
+type RepoSnapshot struct {
+	RepoFullName string    `avro:"repo_full_name"`
+	Stars        int       `avro:"stars"`
+	Forks        int       `avro:"forks"`
+	OpenIssues   int       `avro:"open_issues"`
+	Archived     bool      `avro:"archived"`
+	PushedAt     time.Time `avro:"pushed_at"`
+	SnapshotAt   time.Time `avro:"snapshot_at"`
+}
+
+// Release matches contracts/release.v1.avsc (org.scipulse.v1.Release).
+type Release struct {
+	RepoFullName string    `avro:"repo_full_name"`
+	Tag          string    `avro:"tag"`
+	Name         *string   `avro:"name"`
+	PublishedAt  time.Time `avro:"published_at"`
+	Prerelease   bool      `avro:"prerelease"`
+	FetchedAt    time.Time `avro:"fetched_at"`
+}
+
+// RelatedIdentifier matches org.scipulse.v1.RelatedIdentifier.
+type RelatedIdentifier struct {
+	Relation   string `avro:"relation"`
+	Scheme     string `avro:"scheme"`
+	Identifier string `avro:"identifier"`
+}
+
+// SoftwareRecord matches contracts/software_record.v1.avsc (org.scipulse.v1.SoftwareRecord).
+type SoftwareRecord struct {
+	RecordDOI          string              `avro:"record_doi"`
+	ConceptDOI         *string             `avro:"concept_doi"`
+	Version            *string             `avro:"version"`
+	Title              string              `avro:"title"`
+	PublishedAt        time.Time           `avro:"published_at"`
+	RelatedIdentifiers []RelatedIdentifier `avro:"related_identifiers"`
+	RepoFullName       *string             `avro:"repo_full_name"`
 }
 
 // DLQEnvelope matches contracts/dlq_envelope.v1.avsc (org.scipulse.v1.DlqEnvelope).

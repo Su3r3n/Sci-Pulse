@@ -79,6 +79,32 @@ def test_offline_cache_fixtures_cover_valid_and_dlq_cases() -> None:
         ET.fromstring(corrupt_arxiv)
 
 
+def test_inspire_offline_fixtures_cover_valid_and_dlq_cases() -> None:
+    """C3 (spec round3 §4 «INSPIRE»): страницы /api/literature как есть; 3 валидных hit, 5 невалидных, 1 битая."""
+    inspire_dir = TESTER_ROOT / "data" / "cache" / "inspire"
+
+    valid = json.loads((inspire_dir / "01_valid_literature.json").read_text(encoding="utf-8"))
+    hits = valid["hits"]["hits"]
+    assert len(hits) == 3 and isinstance(valid["hits"]["total"], int) and "next" in valid["links"]
+    assert all(str(h["metadata"]["control_number"]) == h["id"] and h["updated"] for h in hits)
+    assert [bool(h["metadata"].get("dois")) for h in hits] == [True, False, True]  # второй — только arXiv
+    assert hits[1]["metadata"]["arxiv_eprints"]
+    notes = " ".join(n["value"] for n in hits[2]["metadata"].get("public_notes", []))
+    assert "https://github.com/" in notes
+
+    invalid = json.loads((inspire_dir / "02_invalid_literature.json").read_text(encoding="utf-8"))
+    bad = [h["metadata"] for h in invalid["hits"]["hits"]]
+    assert len(bad) == 5 and "next" not in invalid["links"]
+    assert "titles" not in bad[0]
+    assert bad[1]["dois"][0]["value"] == "not-a-doi"
+    assert "authors" not in bad[2]
+    assert bad[3]["earliest_date"] > "2090"
+    assert "earliest_date" not in bad[4]
+
+    with pytest.raises(json.JSONDecodeError):
+        json.loads((inspire_dir / "03_corrupt.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.skipif(
     not os.environ.get("RUN_LIVE_REGISTRY_TESTS"),
     reason="Set RUN_LIVE_REGISTRY_TESTS=1 to run live HTTP tests against running registry-go instance",

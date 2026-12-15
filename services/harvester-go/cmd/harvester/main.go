@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,21 @@ import (
 	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/ratelimit"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/registry"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/replay"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/runner"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/scheduler"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/sink"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
 )
+
+// daemonSnapshotWait bounds how long the daemon waits for the registry snapshot before its first pass.
+const daemonSnapshotWait = 45 * time.Second
+
+// knownSources are the names accepted by --sources. buildSources implements a subset for now; the
+// others fail the run with "unsupported source" until their source lands.
+var knownSources = []string{"openalex", "arxiv", "inspire", "github", "gharchive", "zenodo"}
 
 type appConfig struct {
 	KafkaBrokers         string        `env:"KAFKA_BROKERS" default:"kafka:9092"`
@@ -52,6 +63,21 @@ type appConfig struct {
 	ArxivBaseURL     string        `env:"ARXIV_BASE_URL" default:"https://export.arxiv.org/oai2"`
 	ArxivSets        string        `env:"ARXIV_SETS" default:"cs,physics:hep-ex,physics:hep-ph"`
 	ArxivPoliteDelay time.Duration `env:"ARXIV_POLITE_DELAY" default:"3s"`
+
+	InspireBaseURL         string        `env:"INSPIRE_BASE_URL" default:"https://inspirehep.net/api"`
+	InspireDefaultQuery    string        `env:"INSPIRE_DEFAULT_QUERY" default:"primarch hep-ex"`
+	InspirePageSize        int           `env:"INSPIRE_PAGE_SIZE" default:"25"`
+	InspirePoliteDelay     time.Duration `env:"INSPIRE_POLITE_DELAY" default:"1s"` // never below 1s
+	InspireInitialLookback time.Duration `env:"INSPIRE_INITIAL_LOOKBACK" default:"168h"`
+
+	GitHubBaseURL     string  `env:"GITHUB_BASE_URL" default:"https://api.github.com"`
+	GitHubToken       string  `env:"GITHUB_TOKEN"`
+	GitHubRateLimit   float64 `env:"GITHUB_RATE_LIMIT" default:"1"`
+	GitHubDailyBudget int     `env:"GITHUB_DAILY_BUDGET" default:"0"` // 0: no cap
+
+	ZenodoBaseURL     string        `env:"ZENODO_BASE_URL" default:"https://zenodo.org/api"`
+	ZenodoPageSize    int           `env:"ZENODO_PAGE_SIZE" default:"25"`    // never above 25: anonymous Zenodo API limit
+	ZenodoPoliteDelay time.Duration `env:"ZENODO_POLITE_DELAY" default:"1s"` // never below 1s
 }
 
 func main() {
@@ -68,6 +94,8 @@ func run(args []string) error {
 		case "run":
 			mode = "daemon"
 			args = args[1:]
+		case "replay-dlq":
+			return runReplayDLQ(args[1:])
 		default:
 			return fmt.Errorf("unknown subcommand %q (expected 'run' or flags)", args[0])
 		}
@@ -76,12 +104,22 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("harvester", flag.ContinueOnError)
 	once := fs.Bool("once", false, "run a single harvest pass and exit")
 	offline := fs.Bool("offline", false, "read cached payloads from data/cache without network calls")
-	sourcesFlag := fs.String("sources", "openalex,arxiv", "comma-separated list of enabled sources")
+	sourcesFlag := fs.String("sources", "openalex,arxiv,inspire", "comma-separated list of enabled sources: "+strings.Join(knownSources, ","))
+	untilFlag := fs.String("until", "", "RFC3339 time (UTC); with --once a source whose every cursor reached it is skipped; ignored in daemon mode and with --offline")
+	lockWait := fs.Duration("lock-wait", 40*time.Minute, "how long a batch waits for its source lock before the run fails")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *once {
 		mode = "once"
+	}
+	enabledNames, err := parseSources(*sourcesFlag)
+	if err != nil {
+		return err
+	}
+	until, err := untilFromFlags(*offline, *untilFlag)
+	if err != nil {
+		return err
 	}
 
 	var cfg appConfig
@@ -104,6 +142,7 @@ func run(args []string) error {
 	var (
 		store  state.Store
 		pgPool *pgxpool.Pool
+		locker state.Locker = state.NewMemoryLocker()
 	)
 	if cfg.DatabaseDSN == "" && !*offline {
 		// Cursors, ETags and the API budget must survive container restarts (§5.4).
@@ -122,6 +161,15 @@ func run(args []string) error {
 			return fmt.Errorf("migrate harvester db: %w", err)
 		}
 		store = pgStore
+
+		// Source locks hold their connection for a whole batch, so they get a pool of their own:
+		// one connection per source keeps them from starving the cursor and budget queries.
+		lockPool, err := state.NewLockPool(rootCtx, cfg.DatabaseDSN, int32(len(enabledNames)))
+		if err != nil {
+			return fmt.Errorf("connect lock db: %w", err)
+		}
+		defer lockPool.Close()
+		locker = state.NewPostgresLocker(lockPool)
 	} else {
 		store = state.NewMemoryStore()
 	}
@@ -165,11 +213,14 @@ func run(args []string) error {
 		}
 	}()
 
-	diskCache := cache.NewDiskCache(cfg.CacheDir)
+	// Live payloads go to <cache>/live; offline runs read only the top level of <cache>/<source> (C7).
+	sourceCache := cache.Store(cache.NewDiskCache(cfg.CacheDir))
+	if !*offline {
+		sourceCache = cache.NewDiskCache(cache.LiveDir(cfg.CacheDir))
+	}
 	budgetTracker := ratelimit.NewBudgetTracker(store)
 
-	enabledNames := splitCSV(*sourcesFlag)
-	sources, err := buildSources(enabledNames, cfg, diskCache, budgetTracker, m, logger, *offline)
+	sources, err := buildSources(enabledNames, cfg, sourceCache, budgetTracker, m, logger, *offline, store)
 	if err != nil {
 		return err
 	}
@@ -177,12 +228,50 @@ func run(args []string) error {
 		logger.Warn("schema pre-registration warning (will retry per record)", "error", err)
 	}
 
+	// The registry snapshot drives the jobs. Offline runs never read it: a project job would replay the
+	// whole offline cache under its own scope, multiplying the fixtures.
+	registryStore := registry.NewStore()
+	var registryReader *registry.Reader
+	if !*offline {
+		codec := avro.NewCodec(srClient)
+		decode := func(ctx context.Context, wire []byte, target any) error {
+			_, err := codec.Decode(ctx, wire, target)
+			return err
+		}
+		registryReader, err = registry.NewReader(brokers, registryStore, decode, logger)
+		if err != nil {
+			return fmt.Errorf("init registry reader: %w", err)
+		}
+		defer registryReader.Close()
+	}
+	jobs := func() map[string][]source.Job {
+		var snap registry.Snapshot
+		if registryReader != nil {
+			snap = registryStore.Snapshot()
+		}
+		counts := map[string]int{}
+		for _, p := range snap.Projects {
+			counts[p.Status]++
+		}
+		m.SetRegistryProjects("active", counts["active"])
+		m.SetRegistryProjects("paused", counts["paused"])
+		return scheduler.BySource(scheduler.Build(snap, enabledNames))
+	}
+
 	r := runner.New(sources, nil, store, kafkaSink, m, logger, runner.Config{
 		BatchSize:    cfg.BatchSize,
 		DrainTimeout: cfg.DrainTimeout,
 		PollInterval: cfg.PollInterval,
 		Offline:      *offline,
+		Jobs:         jobs,
+		Locker:       locker,
+		LockWait:     *lockWait,
+		Until:        until,
 	})
+
+	if mode == "daemon" && !until.IsZero() {
+		logger.Warn("--until is ignored in daemon mode; it applies only to --once", "until", until)
+	}
 
 	logger.Info("harvester starting",
 		"mode", mode,
@@ -191,16 +280,44 @@ func run(args []string) error {
 		"metrics_addr", cfg.MetricsAddr)
 
 	if mode == "once" {
+		if registryReader != nil {
+			if err := registryReader.CatchUp(rootCtx, 2*time.Second, 5*time.Minute); err != nil {
+				return fmt.Errorf("load registry snapshot: %w", err)
+			}
+		}
 		if err := r.RunOnce(rootCtx); err != nil {
 			return fmt.Errorf("once pass failed: %w", err)
 		}
-		logger.Info("harvester once pass completed")
+		logger.Info("harvester once pass completed", "valid", r.ValidCount())
+		// The last stdout line of a pipeline step is rows_out=<n> (platform/etl/steps.sh, ops_pipeline_runs).
+		fmt.Printf("rows_out=%d\n", r.ValidCount())
 		return nil
+	}
+
+	// The first pass needs the projects and repos that the registry holds now. A failed or late
+	// catch-up is not fatal: the daemon goes on with what it has, and the reader keeps applying changes.
+	if registryReader != nil {
+		if err := registryReader.CatchUp(rootCtx, 2*time.Second, daemonSnapshotWait); err != nil {
+			logger.Warn("registry snapshot not loaded before the first pass; continuing with the background reader", "error", err)
+		}
+	}
+
+	readerDone := make(chan struct{})
+	if registryReader != nil {
+		go func() {
+			defer close(readerDone)
+			if err := registryReader.Run(rootCtx); err != nil {
+				logger.Error("registry reader stopped", "error", err)
+			}
+		}()
+	} else {
+		close(readerDone)
 	}
 
 	if err := r.RunDaemon(rootCtx); err != nil {
 		return fmt.Errorf("daemon shutdown error: %w", err)
 	}
+	<-readerDone
 	select {
 	case err := <-obsErrCh:
 		if err != nil {
@@ -212,6 +329,91 @@ func run(args []string) error {
 	return nil
 }
 
+// replayEnv is the configuration of replay-dlq. It needs Kafka and the Schema Registry, not the state DB.
+type replayEnv struct {
+	KafkaBrokers      string `env:"KAFKA_BROKERS" default:"kafka:9092"`
+	SchemaRegistryURL string `env:"SCHEMA_REGISTRY_URL" default:"http://schema-registry:8081"`
+}
+
+// runReplayDLQ implements `harvester replay-dlq --reason <code> --since <RFC3339> [--dry-run] [--max N]`.
+func runReplayDLQ(args []string) error {
+	fs := flag.NewFlagSet("replay-dlq", flag.ContinueOnError)
+	reason := fs.String("reason", "", "DLQ reason code to replay, e.g. bad_doi (required)")
+	since := fs.String("since", "", "RFC3339 time; replay only envelopes with failed_at at or after it (required)")
+	dryRun := fs.Bool("dry-run", false, "evaluate the rules and report the outcome; publish and commit nothing")
+	maxN := fs.Int("max", 0, "stop after this many matched envelopes (0 = no limit)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*reason) == "" {
+		return errors.New("replay-dlq: --reason is required")
+	}
+	sinceT, err := time.Parse(time.RFC3339, strings.TrimSpace(*since))
+	if err != nil {
+		return fmt.Errorf("replay-dlq: --since must be RFC3339: %w", err)
+	}
+	if *maxN < 0 {
+		return errors.New("replay-dlq: --max must not be negative")
+	}
+
+	var env replayEnv
+	if err := config.Load(&env); err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := replay.Run(ctx, replay.Config{
+		Brokers: splitCSV(env.KafkaBrokers),
+		Group:   replay.GroupID(strings.TrimSpace(*reason), sinceT.UTC()),
+		Reason:  strings.TrimSpace(*reason),
+		Since:   sinceT.UTC(),
+		DryRun:  *dryRun,
+		Max:     *maxN,
+	}, replay.NewAvroCodec(env.SchemaRegistryURL))
+	if err != nil {
+		return fmt.Errorf("replay-dlq: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "replay-dlq: reason=%s dry_run=%t scanned=%d matched=%d published=%d requeued=%d\n",
+		strings.TrimSpace(*reason), *dryRun, st.Scanned, st.Matched, st.Published, st.Requeued)
+	return nil
+}
+
+// parseSources splits and validates the --sources list. An unknown name is an error.
+func parseSources(raw string) ([]string, error) {
+	names := splitCSV(raw)
+	if len(names) == 0 {
+		return nil, errors.New("--sources is empty")
+	}
+	for _, name := range names {
+		if !slices.Contains(knownSources, name) {
+			return nil, fmt.Errorf("unknown source %q (expected one of %s)", name, strings.Join(knownSources, ","))
+		}
+	}
+	return names, nil
+}
+
+// untilFromFlags returns the --until bound. Offline runs do not use it, so the value is not checked
+// there at all.
+func untilFromFlags(offline bool, raw string) (time.Time, error) {
+	if offline {
+		return time.Time{}, nil
+	}
+	return parseUntil(raw)
+}
+
+// parseUntil parses the RFC3339 value of --until as UTC. An empty value means no bound.
+func parseUntil(raw string) (time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--until must be RFC3339: %w", err)
+	}
+	return t.UTC(), nil
+}
+
 func buildSources(
 	names []string,
 	cfg appConfig,
@@ -220,7 +422,12 @@ func buildSources(
 	m *metrics.Metrics,
 	logger *slog.Logger,
 	offline bool,
+	etagStores ...source.ETagStore, // optional: the HTTP ETag store of the github source
 ) ([]source.Source, error) {
+	var etags source.ETagStore
+	if len(etagStores) > 0 {
+		etags = etagStores[0]
+	}
 	var out []source.Source
 	for _, name := range names {
 		switch name {
@@ -248,6 +455,46 @@ func buildSources(
 				BaseURL:     cfg.ArxivBaseURL,
 				Sets:        splitCSV(cfg.ArxivSets),
 				PoliteDelay: cfg.ArxivPoliteDelay,
+				Offline:     offline,
+				Cache:       diskCache,
+				Metrics:     m,
+				Logger:      logger,
+			}))
+		case "inspire":
+			out = append(out, source.NewInspireSource(source.InspireConfig{
+				BaseURL:         cfg.InspireBaseURL,
+				Query:           cfg.InspireDefaultQuery,
+				PageSize:        cfg.InspirePageSize,
+				PoliteDelay:     cfg.InspirePoliteDelay,
+				InitialLookback: cfg.InspireInitialLookback,
+				Offline:         offline,
+				Cache:           diskCache,
+				Metrics:         m,
+				Logger:          logger,
+			}))
+		case "github":
+			var dailyBudget *int
+			if cfg.GitHubDailyBudget > 0 {
+				b := cfg.GitHubDailyBudget
+				dailyBudget = &b
+			}
+			out = append(out, source.NewGitHubSource(source.GitHubConfig{
+				BaseURL:     cfg.GitHubBaseURL,
+				Token:       cfg.GitHubToken,
+				Offline:     offline,
+				Cache:       diskCache,
+				ETags:       etags,
+				Limiter:     ratelimit.NewTokenBucket(cfg.GitHubRateLimit, 5),
+				Budget:      budget,
+				DailyBudget: dailyBudget,
+				Metrics:     m,
+				Logger:      logger,
+			}))
+		case "zenodo":
+			out = append(out, source.NewZenodoSource(source.ZenodoConfig{
+				BaseURL:     cfg.ZenodoBaseURL,
+				PageSize:    cfg.ZenodoPageSize,
+				PoliteDelay: cfg.ZenodoPoliteDelay,
 				Offline:     offline,
 				Cache:       diskCache,
 				Metrics:     m,

@@ -1,0 +1,7 @@
+# Контекст сборки образа Airflow: корень репозитория; нужны только исходники harvester и common-go.
+*
+!services/common-go
+!services/harvester-go
+**/.git
+**/*.test
+**/*.exe

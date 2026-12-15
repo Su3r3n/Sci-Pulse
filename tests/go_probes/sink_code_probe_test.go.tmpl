@@ -1,0 +1,319 @@
+// Tester probes for the C4/C5 sink generalisation (SubjectFor, schema copies, three ProduceBatch branches,
+// EnsureSchemas for github/zenodo), written BEFORE the implementation from
+// docs/plans/wave2-s4-spec-part1.md, section 1 ("sink") and section 3 (K1 DoD: offline fixtures are valid
+// before encoding, checked on kfake).
+//
+// Not compiled in the tests/ module (.tmpl); tests/test_harvester_code_probes.py injects it into
+// internal/sink with `go test -overlay`.
+package sink
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/scipulse/scipulse/services/common-go/avro"
+	"github.com/scipulse/scipulse/services/common-go/kafka"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/pipeline"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/source"
+)
+
+var tpRepoRoot = filepath.Join("..", "..", "..", "..")
+
+// tpSR is a minimal Schema Registry that remembers which subjects were registered.
+type tpSR struct {
+	*httptest.Server
+	mu       sync.Mutex
+	subjects map[string]bool
+}
+
+func newTPSR(t *testing.T) *tpSR {
+	t.Helper()
+	sr := &tpSR{subjects: map[string]bool{}}
+	nextID := 1
+	schemas := map[int]string{}
+	ids := map[string]int{}
+	sr.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sr.mu.Lock()
+		defer sr.mu.Unlock()
+		w.Header().Set("Content-Type", "application/vnd.schemaregistry.v1+json")
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/subjects/") && strings.HasSuffix(r.URL.Path, "/versions") {
+			var req struct {
+				Schema string `json:"schema"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			subj := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/subjects/"), "/versions")
+			sr.subjects[subj] = true
+			id, ok := ids[subj+"\x00"+req.Schema]
+			if !ok {
+				id = nextID
+				nextID++
+				ids[subj+"\x00"+req.Schema] = id
+				schemas[id] = req.Schema
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"id": id})
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/schemas/ids/") {
+			id, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/schemas/ids/"))
+			s, ok := schemas[id]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"schema": s})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	return sr
+}
+
+func (s *tpSR) has(subj string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.subjects[subj]
+}
+
+func (s *tpSR) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for k := range s.subjects {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestProbeSchemaCopiesEqualContracts(t *testing.T) {
+	for _, f := range []string{"repo_snapshot.v1.avsc", "release.v1.avsc", "software_record.v1.avsc", "code_event.v1.avsc"} {
+		want, err := os.ReadFile(filepath.Join(tpRepoRoot, "contracts", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join("schemas", f))
+		if err != nil {
+			t.Fatalf("sink/schemas/%s: %v", f, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("sink/schemas/%s differs from contracts/%s", f, f)
+		}
+	}
+}
+
+func TestProbeSubjectFor(t *testing.T) {
+	cases := []struct{ topic, rec, want string }{
+		{"raw.code.github", pipeline.RecordRepoSnapshot, "raw.code.github-org.scipulse.v1.RepoSnapshot"},
+		{"raw.code.github", pipeline.RecordRelease, "raw.code.github-org.scipulse.v1.Release"},
+		{"raw.code.zenodo", pipeline.RecordSoftware, "raw.code.zenodo-value"},
+		{"raw.code.events", "org.scipulse.v1.CodeEvent", "raw.code.events-value"},
+		{"raw.papers.openalex", "org.scipulse.v1.Paper", "raw.papers.openalex-value"},
+		{"dlq.code", "org.scipulse.v1.DlqEnvelope", "dlq.code-value"},
+	}
+	for _, c := range cases {
+		if got := SubjectFor(c.topic, c.rec); got != c.want {
+			t.Fatalf("SubjectFor(%q,%q)=%q, want %q", c.topic, c.rec, got, c.want)
+		}
+	}
+}
+
+func newTPSink(t *testing.T, topics ...string) (*KafkaSink, *tpSR, *kfake.Cluster, *avro.Client) {
+	t.Helper()
+	sr := newTPSR(t)
+	t.Cleanup(sr.Close)
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, topics...))
+	if err != nil {
+		t.Fatalf("kfake: %v", err)
+	}
+	t.Cleanup(cluster.Close)
+	prod, err := kafka.NewProducer(kafka.ProducerConfig{Brokers: cluster.ListenAddrs(), DeliveryTimeout: 2 * time.Minute})
+	if err != nil {
+		t.Fatalf("NewProducer: %v", err)
+	}
+	t.Cleanup(prod.Close)
+	srClient := avro.NewClient(sr.URL)
+	ks, err := NewKafkaSink(prod, srClient, metrics.New(prometheus.NewRegistry()), nil)
+	if err != nil {
+		t.Fatalf("NewKafkaSink: %v", err)
+	}
+	return ks, sr, cluster, srClient
+}
+
+type tpMsg struct {
+	topic string
+	key   string
+	val   map[string]any
+}
+
+func tpConsume(t *testing.T, cluster *kfake.Cluster, srClient *avro.Client, want int, topics ...string) []tpMsg {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...), kgo.ConsumeTopics(topics...),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	codec := avro.NewCodec(srClient)
+	var out []tpMsg
+	for len(out) < want {
+		f := cl.PollFetches(ctx)
+		if f.Err() != nil {
+			t.Fatalf("poll (have %d of %d): %v", len(out), want, f.Err())
+		}
+		f.EachRecord(func(r *kgo.Record) {
+			m := map[string]any{}
+			if _, err := codec.Decode(ctx, r.Value, &m); err != nil {
+				t.Fatalf("decode %s: %v", r.Topic, err)
+			}
+			out = append(out, tpMsg{topic: r.Topic, key: string(r.Key), val: m})
+		})
+	}
+	return out
+}
+
+func tpOffline(t *testing.T, src source.Source) []source.RawRecord {
+	t.Helper()
+	ch, err := src.Fetch(context.Background(), source.Job{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []source.RawRecord
+	for r := range ch {
+		if r.Err != nil {
+			t.Fatalf("offline Err: %v", r.Err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// K1 DoD: --offline github,zenodo on the T1 fixtures is valid up to encoding.
+func TestProbeOfflineCodeFixturesEndToEndOnKfake(t *testing.T) {
+	ks, sr, cluster, srClient := newTPSink(t, "raw.code.github", "raw.code.zenodo", "dlq.code", "dlq.papers")
+	fixtures := cache.NewDiskCache(filepath.Join(tpRepoRoot, "data", "cache"))
+	m := metrics.New(prometheus.NewRegistry())
+	raws := append(
+		tpOffline(t, source.NewGitHubSource(source.GitHubConfig{Offline: true, Cache: fixtures, Metrics: m})),
+		tpOffline(t, source.NewZenodoSource(source.ZenodoConfig{Offline: true, Cache: fixtures, Metrics: m}))...)
+	now := time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC)
+	items := make([]BatchItem, 0, len(raws))
+	for _, r := range raws {
+		items = append(items, BatchItem{Result: pipeline.Process(r, now), RawBody: r.Body})
+	}
+	if err := ks.ProduceBatch(context.Background(), items); err != nil {
+		t.Fatalf("ProduceBatch: %v", err)
+	}
+	// github: repo + 2 releases valid; draft, 404, corrupt -> dlq.code.
+	// zenodo: 3 valid; no doi, empty title, corrupt page -> dlq.code.
+	msgs := tpConsume(t, cluster, srClient, 12, "raw.code.github", "raw.code.zenodo", "dlq.code", "dlq.papers")
+	count := map[string]int{}
+	var snaps, rels int
+	reasons := map[string]int{}
+	for _, m := range msgs {
+		count[m.topic]++
+		switch m.topic {
+		case "raw.code.github":
+			if _, ok := m.val["stars"]; ok {
+				snaps++
+				if m.key != "scikit-hep/awkward" {
+					t.Fatalf("snapshot key=%q", m.key)
+				}
+			} else if _, ok := m.val["tag"]; ok {
+				rels++
+			}
+		case "raw.code.zenodo":
+			if !strings.HasPrefix(m.key, "10.5281/zenodo.") {
+				t.Fatalf("zenodo key=%q", m.key)
+			}
+		case "dlq.code":
+			reasons[m.val["reason"].(string)]++
+		}
+	}
+	if count["raw.code.github"] != 3 || count["raw.code.zenodo"] != 3 || count["dlq.code"] != 6 || count["dlq.papers"] != 0 {
+		t.Fatalf("per-topic counts=%v, want github 3, zenodo 3, dlq.code 6, dlq.papers 0", count)
+	}
+	if snaps != 1 || rels != 2 {
+		t.Fatalf("snapshots=%d releases=%d, want 1/2", snaps, rels)
+	}
+	if reasons[pipeline.ReasonSchemaError] != 0 || reasons[pipeline.ReasonHTTP404] != 1 || reasons[pipeline.ReasonParseError] != 2 {
+		t.Fatalf("dlq.code reasons=%v", reasons)
+	}
+	for _, s := range []string{
+		"raw.code.github-org.scipulse.v1.RepoSnapshot", "raw.code.github-org.scipulse.v1.Release",
+		"raw.code.zenodo-value", "dlq.code-value",
+	} {
+		if !sr.has(s) {
+			t.Fatalf("subject %q not registered; got %v", s, sr.list())
+		}
+	}
+	for _, s := range sr.list() {
+		if s == "raw.code.github-value" || s == "dlq.papers-value" {
+			t.Fatalf("unexpected subject %q", s)
+		}
+	}
+}
+
+func TestProbeRecordSchemaErrorGoesToDLQCode(t *testing.T) {
+	ks, _, cluster, srClient := newTPSink(t, "raw.code.github", "dlq.code", "dlq.papers")
+	// A SoftwareRecord labelled as RepoSnapshot cannot be encoded with the RepoSnapshot schema.
+	bad := &pipeline.SoftwareRecord{}
+	err := ks.ProduceBatch(context.Background(), []BatchItem{{
+		Result: pipeline.RouteResult{
+			Topic: "raw.code.github", Key: "o/r", Record: bad,
+			RecordName: pipeline.RecordRepoSnapshot, Source: "github",
+		},
+		RawBody: []byte(`{"full_name":"o/r"}`),
+	}})
+	if err != nil {
+		t.Fatalf("schema error must be routed to DLQ, not fail the batch: %v", err)
+	}
+	msgs := tpConsume(t, cluster, srClient, 1, "raw.code.github", "dlq.code", "dlq.papers")
+	if len(msgs) != 1 || msgs[0].topic != "dlq.code" {
+		t.Fatalf("msgs=%+v, want one dlq.code message", msgs)
+	}
+	v := msgs[0].val
+	if v["reason"] != pipeline.ReasonSchemaError || v["source"] != "github" || v["original_topic"] != "raw.code.github" {
+		t.Fatalf("envelope=%v", v)
+	}
+}
+
+func TestProbeEnsureSchemasForCodeSources(t *testing.T) {
+	ks, sr, _, srClient := newTPSink(t, "dlq.papers")
+	if err := ks.EnsureSchemas(context.Background(), srClient, []string{"openalex", "github", "zenodo"}); err != nil {
+		t.Fatalf("EnsureSchemas: %v", err)
+	}
+	for _, s := range []string{
+		"raw.papers.openalex-value", "dlq.papers-value",
+		"raw.code.github-org.scipulse.v1.RepoSnapshot", "raw.code.github-org.scipulse.v1.Release",
+		"raw.code.zenodo-value", "dlq.code-value",
+	} {
+		if !sr.has(s) {
+			t.Fatalf("EnsureSchemas did not register %q; got %v", s, sr.list())
+		}
+	}
+	for _, s := range sr.list() {
+		if s == "raw.papers.github-value" || s == "raw.papers.zenodo-value" {
+			t.Fatalf("code sources must not register paper subjects: %q", s)
+		}
+	}
+}

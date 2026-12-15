@@ -112,6 +112,9 @@ def main() -> None:
         )
     )
 
+    # cache: the same rows are counted for rows_out and then used by MERGE, without a second pass over the UDFs
+    enriched = enriched.cache()
+    rows_out = enriched.count()
     enriched.createOrReplaceTempView("enriched_updates")
     spark.sql(
         """
@@ -125,6 +128,7 @@ def main() -> None:
     )
 
     print("Project enrichment completed.")
+    print(f"rows_out={rows_out}")
     spark.stop()
 
 

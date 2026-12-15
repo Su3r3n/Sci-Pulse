@@ -1,0 +1,246 @@
+{
+ "_comment": "Golden: Go mapOpenAlex + ValidatePaper (services/harvester-go/internal/pipeline) на updated_date=2026-11-02/part_000.jsonl построчно, now=ingested_at=2026-12-11T00:00:00Z. Сгенерировано тестером из Go 06abc87; при изменении mapper.go перегенерировать.",
+ "lines": [
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1001",
+    "doi": "10.1016/j.nima.2026.01.001",
+    "arxiv_id": null,
+    "title": "Fast Analysis with Rucio",
+    "abstract": "Code at https://github.com/rucio/rucio.",
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Alice Physicist",
+      "orcid": "0000-0001-2345-6789",
+      "affiliations": [
+       "CERN"
+      ]
+     }
+    ],
+    "topics": [
+     "High Energy Physics"
+    ],
+    "published_at": "2026-10-15T00:00:00Z",
+    "updated_at": "2026-11-10T08:30:00Z",
+    "cited_by_count": 42,
+    "links": [
+     {
+      "url": "https://example.org/paper",
+      "kind": "landing"
+     },
+     {
+      "url": "https://example.org/paper.pdf",
+      "kind": "pdf"
+     },
+     {
+      "url": "https://github.com/rucio/rucio",
+      "kind": "code"
+     }
+    ],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1002",
+    "doi": "10.1103/physrevd.110.012001",
+    "arxiv_id": "2410.00002",
+    "title": "Measurement of the top quark mass",
+    "abstract": null,
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Bob Experimenter",
+      "orcid": "0000-0002-0000-0002",
+      "affiliations": [
+       "DESY",
+       "Univ. Hamburg"
+      ]
+     },
+     {
+      "name": "Carol Analyst",
+      "orcid": null,
+      "affiliations": [
+       "CERN"
+      ]
+     }
+    ],
+    "topics": [
+     "Particle Detectors",
+     "High Energy Physics"
+    ],
+    "published_at": "2026-10-20T00:00:00Z",
+    "updated_at": "2026-11-01T00:00:00Z",
+    "cited_by_count": 3,
+    "links": [
+     {
+      "url": "https://doi.org/10.1103/PhysRevD.110.012001",
+      "kind": "landing"
+     }
+    ],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1003",
+    "doi": null,
+    "arxiv_id": "2410.00003",
+    "title": "Search for dark photons",
+    "abstract": "We search.",
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Dan Searcher",
+      "orcid": null,
+      "affiliations": [
+       "MIT"
+      ]
+     }
+    ],
+    "topics": [
+     "High Energy Physics"
+    ],
+    "published_at": "2026-10-03T00:00:00Z",
+    "updated_at": "2026-10-03T00:00:00Z",
+    "cited_by_count": null,
+    "links": [],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1004",
+    "doi": "10.1000/onc.2026.1",
+    "arxiv_id": null,
+    "title": "Tumour growth",
+    "abstract": null,
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Eve Oncologist",
+      "orcid": null,
+      "affiliations": []
+     }
+    ],
+    "topics": [
+     "Oncology"
+    ],
+    "published_at": "2026-10-05T00:00:00Z",
+    "updated_at": "2026-11-02T00:00:00Z",
+    "cited_by_count": 1,
+    "links": [],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1005",
+    "doi": "10.1000/conc.2026.2",
+    "arxiv_id": null,
+    "title": "Concepts only",
+    "abstract": null,
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Frank Concept",
+      "orcid": null,
+      "affiliations": []
+     }
+    ],
+    "topics": [
+     "Physics"
+    ],
+    "published_at": "2026-10-06T00:00:00Z",
+    "updated_at": "2026-11-02T00:00:00Z",
+    "cited_by_count": 0,
+    "links": [],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "source_id": "W1006",
+   "go_reject_reason": "no_authors"
+  },
+  {
+   "source_id": "W1007",
+   "go_reject_reason": "bad_doi"
+  },
+  {
+   "source_id": "W1008",
+   "go_reject_reason": "missing_title"
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1001",
+    "doi": "10.1016/j.nima.2026.01.001",
+    "arxiv_id": null,
+    "title": "Old title of W1001",
+    "abstract": null,
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Alice Physicist",
+      "orcid": null,
+      "affiliations": []
+     }
+    ],
+    "topics": [
+     "High Energy Physics"
+    ],
+    "published_at": "2026-10-15T00:00:00Z",
+    "updated_at": "2026-11-05T00:00:00Z",
+    "cited_by_count": 40,
+    "links": [],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  },
+  {
+   "go_reject_reason": "",
+   "row": {
+    "source": "openalex",
+    "source_id": "W1009",
+    "doi": "10.5555/hep.2025.9",
+    "arxiv_id": null,
+    "title": "Older hep-ex paper",
+    "abstract": null,
+    "comments": null,
+    "journal_ref": null,
+    "authors": [
+     {
+      "name": "Ivan Older",
+      "orcid": null,
+      "affiliations": []
+     }
+    ],
+    "topics": [
+     "Particle Detectors"
+    ],
+    "published_at": "2025-06-01T00:00:00Z",
+    "updated_at": "2026-11-02T00:00:00Z",
+    "cited_by_count": 7,
+    "links": [],
+    "ingested_at": "2026-12-11T00:00:00Z"
+   }
+  }
+ ]
+}
