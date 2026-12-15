@@ -345,10 +345,16 @@ def merge_backfill(t: dict | None, s: dict) -> dict | None:
 
 
 def list_snapshot_files(root: Path, snapshot_path: str) -> list[Path]:
-    """Файлы *.gz и *.jsonl под root/snapshot_path (рекурсивно, по имени); ValueError, если путь вне root."""
+    """Файлы *.gz и *.jsonl под root/snapshot_path (рекурсивно, по имени).
+
+    ValueError, если путь вне root или это сам root (пустой путь, ".", "works/.."): иначе джоба обошла бы всю папку
+    бэкфиллов, все срезы разом (P7-I1).
+    """
     root_r = Path(root).resolve()
     base = (root_r / snapshot_path).resolve()
-    if base != root_r and root_r not in base.parents:
+    if base == root_r:
+        raise ValueError(f"snapshot path {snapshot_path!r} names the backfill root itself; give a slice inside it")
+    if root_r not in base.parents:
         raise ValueError(f"snapshot path {snapshot_path!r} is outside of {root_r}")
     if not base.exists():
         raise ValueError(f"snapshot path {snapshot_path!r} does not exist")

@@ -227,10 +227,25 @@ def _max_kafka_ts(spark) -> Optional[datetime]:
     return _parse_ts(text) if text else None
 
 
-def _max_kafka_ts_by_topic(spark) -> dict:
-    """Topic -> newest kafka_ts of that topic (naive UTC), over all its bronze messages."""
+def _pinned_bronze(spark) -> tuple:
+    """(raw_events at the current Iceberg snapshot, snapshot id) for one repair (S3-M2).
+
+    A repair reads bronze several times (topics of the hour, per-topic closure, stage count, stage write). Read
+    from the live table, an append by bronze_ingest between those reads could put rows of a topic into the
+    stage that the DELETE does not cover, and the hour would be doubled. All reads of a repair use one snapshot.
+    A table without snapshots (nothing written yet) is read as is: (table, None).
+    """
+    rows = spark.sql(f"SELECT snapshot_id FROM {BRONZE_TABLE}.refs WHERE name = 'main'").collect()
+    if not rows or rows[0][0] is None:
+        return spark.table(BRONZE_TABLE), None
+    sid = int(rows[0][0])
+    return spark.sql(f"SELECT * FROM {BRONZE_TABLE} VERSION AS OF {sid}"), sid
+
+
+def _max_kafka_ts_by_topic(bronze) -> dict:
+    """Topic -> newest kafka_ts of that topic (naive UTC), over all its messages in `bronze` (raw_events frame)."""
     rows = (
-        spark.table(BRONZE_TABLE)
+        bronze
         .filter(F.col("topic").startswith(TOPIC_PREFIX))
         .groupBy("topic")
         .agg(F.date_format(F.max("kafka_ts"), "yyyy-MM-dd HH:mm:ss").alias("max_ts"))
@@ -343,10 +358,11 @@ def _repair(spark, hour: datetime) -> int:
     check_repair_allowed(hour, _max_kafka_ts(spark))
     end = hour + HOUR
     hour_text = hour.strftime(DT_FORMAT)
+    bronze, snapshot_id = _pinned_bronze(spark)
 
     # One stage row per bronze message: minute by Kafka time, source = topic suffix.
     stage = (
-        spark.table(BRONZE_TABLE)
+        bronze
         .filter(F.col("topic").startswith(TOPIC_PREFIX))
         .filter((F.col("kafka_ts") >= _utc_lit(hour)) & (F.col("kafka_ts") < _utc_lit(end)))
         .select(
@@ -358,7 +374,7 @@ def _repair(spark, hour: datetime) -> int:
     # Closure is checked per topic: every topic with messages in the hour (bronze) or rows in the hour
     # (ClickHouse) must be closed in bronze. Nothing is changed while this can still refuse.
     bronze_topics = [r["topic"] for r in stage.select("topic").distinct().collect()]
-    check_repair_topics(hour, _max_kafka_ts_by_topic(spark), bronze_topics, _ch_topics_in_hour(hour, end))
+    check_repair_topics(hour, _max_kafka_ts_by_topic(bronze), bronze_topics, _ch_topics_in_hour(hour, end))
     if not bronze_topics:
         print(f"reconcile repair: hour={hour_text} has no bronze messages and no ClickHouse rows, nothing to repair")
         return 0
@@ -417,7 +433,10 @@ def _repair(spark, hour: datetime) -> int:
             f"rerun --repair --hour '{hour_text}' (the stage is kept)"
         )
     ch_http_exec(f"TRUNCATE TABLE IF EXISTS scipulse.{STAGE_TABLE}")
-    print(f"reconcile repair: hour={hour_text} bronze_messages={staged} live_messages={live}")
+    print(
+        f"reconcile repair: hour={hour_text} bronze_messages={staged} live_messages={live} "
+        f"bronze_snapshot={snapshot_id}"
+    )
     return 0
 
 

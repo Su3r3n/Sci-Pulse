@@ -6,7 +6,7 @@
 
 - [r] C3. Источник INSPIRE | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1
 - [x] C2. harvester replay-dlq | тип: code | риск: обычный | ревью: required | зависит: C3 | исп.: coder-1
-- [ ] C7. JMX-агент Debezium | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1
+- [x] C7. JMX-агент Debezium | тип: code | риск: обычный | ревью: optional | зависит: нет | исп.: coder-1 | 2026-12-15: агент был в образе и отдавал метрику; добавлен алерт CdcDisconnected (7-е правило), проверен живьём
 - [x] M3. accept-row-count только рост | тип: code | риск: данные | ревью: required | зависит: нет | исп.: coder-2
 - [x] M6. check_repair_allowed в _repair | тип: code | риск: данные | ревью: required | зависит: M3 | исп.: coder-2
 - [x] P2a. steps.sh, maintenance.py, rows_out | тип: code | риск: обычный | ревью: optional | зависит: M6 | исп.: coder-2

@@ -39,9 +39,10 @@ BASELINE_COMMIT = "4d2b878"
 DATASOURCE_UIDS = {"prometheus", "clickhouse"}
 NEW_VIEWS = ("v_etl_last_run", "v_dq_last_run", "v_recon_24h")
 
-# title -> (uid, for в секундах, noDataState); таблица «Алерты», минимальный набор из 6 правил.
+# title -> (uid, for в секундах, noDataState); таблица «Алерты»: минимальный набор из 6 правил и CdcDisconnected (C7).
 ALERTS = {
     "HarvesterDown": ("scipulse-harvester-down", 300, "Alerting"),
+    "CdcDisconnected": ("scipulse-cdc-disconnected", 300, "Alerting"),
     "ConsumerLagHigh": ("scipulse-consumer-lag-high", 600, "OK"),
     "DlqRateHigh": ("scipulse-dlq-rate-high", 900, "OK"),
     "MartStale": ("scipulse-mart-stale", 0, "OK"),
@@ -163,7 +164,7 @@ def test_rules_yaml_group_folder_interval():
     assert _duration_s(g.get("interval")) == 60
 
 
-def test_rules_exactly_six_titles():
+def test_rules_exact_titles():
     titles = [r.get("title") for r in _load_rules()]
     assert sorted(titles) == sorted(ALERTS), f"titles = {titles}"
 
@@ -187,6 +188,15 @@ def test_rule_condition_refers_existing_refid(title):
     ref_ids = [d.get("refId") for d in r.get("data") or []]
     assert len(ref_ids) == len(set(ref_ids)), f"duplicate refId in {title}: {ref_ids}"
     assert r.get("condition") in ref_ids, f"condition {r.get('condition')!r} not in {ref_ids}"
+
+
+def test_cdc_disconnected_rule_uses_jmx_metric():
+    """C7: запрос из таблицы спеки; метрику отдаёт JMX-агент connect (job connect, порт 9404)."""
+    rule = {r.get("title"): r for r in _load_rules()}["CdcDisconnected"]
+    prom = [d for d in rule["data"] if d.get("datasourceUid") == "prometheus"]
+    assert [d["model"]["expr"] for d in prom] == ['max(debezium_streaming_connected{server="cdc.registry"})']
+    cond = {d["refId"]: d for d in rule["data"]}[rule["condition"]]["model"]["conditions"][0]["evaluator"]
+    assert cond == {"type": "lt", "params": [1]}
 
 
 def test_dq_failed_rule_counts_only_error_severity():

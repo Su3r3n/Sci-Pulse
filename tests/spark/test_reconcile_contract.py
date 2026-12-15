@@ -306,6 +306,56 @@ def test_m6_cli_repair_refused_exit_1_clickhouse_untouched(monkeypatch, capsys, 
     assert not {"ch_http_exec", "ch_insert_json", "ch_query_rows"} & set(calls)
 
 
+# --- S3-M2: все чтения bronze в одном ремонте идут из одного снапшота Iceberg ------------------------------------
+
+
+def test_pinned_bronze_ignores_appends_after_pin(spark):
+    import common
+
+    common.ensure_tables(spark)
+    topic = "raw.papers.tester_m2_pin"
+    row = ("INSERT INTO lake.bronze.raw_events VALUES ('{t}', 0, {o}, TIMESTAMP '2026-12-01 10:20:00', "
+           "CAST('k' AS BINARY), CAST('v' AS BINARY), DATE '2026-12-01')")
+    spark.sql(row.format(t=topic, o=1))
+    try:
+        pinned, sid = reconcile._pinned_bronze(spark)
+        assert sid is not None
+        spark.sql(row.format(t=topic, o=2))  # bronze_ingest дописал во время ремонта
+        assert pinned.filter(f"topic = '{topic}'").count() == 1
+        assert spark.table("lake.bronze.raw_events").filter(f"topic = '{topic}'").count() == 2
+    finally:
+        spark.sql(f"DELETE FROM lake.bronze.raw_events WHERE topic = '{topic}'")
+
+
+def test_repair_reads_stage_and_closure_from_pinned_snapshot(spark, monkeypatch):
+    """Темы часа и закрытость берутся из закреплённого снапшота, а не из живой таблицы."""
+    calls = []
+    _instrument_m6(monkeypatch, calls, datetime(2026, 12, 1, 12, 0))
+    pinned_topic = "raw.papers.tester_m2_pinned"
+    frame = spark.createDataFrame(
+        [(pinned_topic, 0, 1, datetime(2026, 12, 1, 10, 20), b"k", b"v", datetime(2026, 12, 1).date())],
+        "topic string, partition int, offset long, kafka_ts timestamp, key binary, value binary, ingest_date date",
+    )
+    monkeypatch.setattr(reconcile, "_pinned_bronze", lambda _s: (frame, 42))
+    seen = {}
+
+    def by_topic(bronze):
+        seen["by_topic_arg"] = bronze
+        return {}
+
+    monkeypatch.setattr(reconcile, "_max_kafka_ts_by_topic", by_topic)
+
+    def topics(hour, max_by_topic, bronze_topics, ch_topics):
+        seen["bronze_topics"] = sorted(bronze_topics)
+        raise reconcile.RepairRefused("tester stop after check_repair_topics")
+
+    monkeypatch.setattr(reconcile, "check_repair_topics", topics)
+    with pytest.raises(reconcile.RepairRefused, match="tester stop"):
+        reconcile._repair(spark, M6_HOUR)
+    assert seen["bronze_topics"] == [pinned_topic]
+    assert seen["by_topic_arg"] is frame
+
+
 def test_m6_repair_closed_hour_checks_allowed_first_then_topics(spark, monkeypatch):
     """Нормальный путь: закрытый час проходит check_repair_allowed, затем вызывается check_repair_topics.
 

@@ -614,3 +614,35 @@ func TestRepeatedRequeueGrowsAttempt(t *testing.T) {
 		}
 	}
 }
+
+// C2-I1: with the broker unreachable for fetches franz-go retries forever and PollFetches only times out.
+// The run must fail with "no progress" after IdleTimeout instead of spinning until the context ends.
+func TestRunFailsWithoutProgressWhenFetchesHang(t *testing.T) {
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, pipeline.DLQTopicPapers, rawTopic))
+	if err != nil {
+		t.Fatalf("kfake cluster: %v", err)
+	}
+	t.Cleanup(c.Close)
+	brokers := c.ListenAddrs()
+	produceDLQ(t, brokers, envelope("W1", pipeline.ReasonBadDOI, since.Add(time.Hour), 0, true))
+
+	// Every Fetch fails at the connection level: the client keeps retrying and never gets a record.
+	c.ControlKey(int16(kmsg.Fetch), func(kmsg.Request) (kmsg.Response, error, bool) {
+		c.KeepControl()
+		return nil, errors.New("broker down"), true
+	})
+
+	cfg := baseConfig(brokers, "replay-idle")
+	cfg.IdleTimeout = 2 * time.Second
+	start := time.Now()
+	err = runReplay(t, cfg) // the context of runReplay allows 30 s
+	if err == nil || !strings.Contains(err.Error(), "no progress") {
+		t.Fatalf("err = %v, want a no-progress error", err)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("run took %s, the idle deadline did not fire", d)
+	}
+	if off := committedOffset(t, brokers, "replay-idle", pipeline.DLQTopicPapers); off >= 1 {
+		t.Fatalf("offset %d committed although nothing was replayed", off)
+	}
+}

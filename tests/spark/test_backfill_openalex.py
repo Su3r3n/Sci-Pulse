@@ -409,6 +409,21 @@ def test_list_snapshot_files_outside_root(bo, tmp_path, snap):
         bo.list_snapshot_files(root, snap)
 
 
+@pytest.mark.parametrize("snap", ["", ".", "works/..", "./"])
+def test_list_snapshot_files_rejects_root_itself(bo, tmp_path, snap):
+    """P7-I1: пустой путь разрешался в сам BACKFILL_ROOT, и джоба обходила все срезы разом."""
+    root = _make_root(tmp_path)
+    with pytest.raises(ValueError, match="root itself"):
+        bo.list_snapshot_files(root, snap)
+
+
+def test_main_empty_snapshot_path_exits_2(bo, tmp_path, monkeypatch, capsys):
+    root = _make_root(tmp_path)
+    monkeypatch.setenv("BACKFILL_ROOT", str(root))
+    assert bo.main(["--snapshot-path", "", "--filter", "topics.id:T1"]) == 2
+    assert "root itself" in capsys.readouterr().err
+
+
 def test_list_snapshot_files_symlink_escape(bo, tmp_path):
     root = _make_root(tmp_path)
     (tmp_path / "outside").mkdir()

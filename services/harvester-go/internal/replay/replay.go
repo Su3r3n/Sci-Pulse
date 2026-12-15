@@ -26,6 +26,9 @@ import (
 // pollTimeout bounds one PollFetches call so the loop re-checks its stop conditions regularly.
 const pollTimeout = 5 * time.Second
 
+// defaultIdleTimeout is Config.IdleTimeout when it is zero.
+const defaultIdleTimeout = 60 * time.Second
+
 // GroupID returns the consumer group for replaying reason from since. Offsets are positional, so a run
 // with another since needs its own group to read dlq.papers from the start; the same reason and since
 // reuse the group.
@@ -72,6 +75,10 @@ type Config struct {
 	Max int
 	// Now returns the current time. Nil means time.Now.
 	Now func() time.Time
+	// IdleTimeout fails the run when no record arrives for this long while records are still pending.
+	// With the broker down franz-go retries forever and PollFetches only times out, so without it the
+	// run would spin for ever (C2-I1). Zero means 60 s.
+	IdleTimeout time.Duration
 }
 
 // Stats counts what the run read and did. In a dry run Published and Requeued count what would happen.
@@ -133,12 +140,26 @@ func Run(ctx context.Context, cfg Config, codec Codec) (Stats, error) {
 		}
 	}
 
+	idle := cfg.IdleTimeout
+	if idle <= 0 {
+		idle = defaultIdleTimeout
+	}
+	lastProgress := time.Now()
+
 	r := &replayer{cl: cl, codec: codec, rule: rule, cfg: cfg, now: now, ends: ends, st: &st}
 	for len(pending) > 0 {
 		if cfg.Max > 0 && st.Matched >= cfg.Max {
 			break
 		}
-		pctx, cancel := context.WithTimeout(ctx, pollTimeout)
+		wait := pollTimeout
+		if left := idle - time.Since(lastProgress); left < wait {
+			wait = left
+		}
+		if wait <= 0 {
+			return st, fmt.Errorf("replay: no progress reading %s for %s, %d partition(s) pending (broker unavailable?)",
+				pipeline.DLQTopicPapers, idle, len(pending))
+		}
+		pctx, cancel := context.WithTimeout(ctx, wait)
 		fs := cl.PollFetches(pctx)
 		cancel()
 		if err := ctx.Err(); err != nil {
@@ -151,7 +172,11 @@ func Run(ctx context.Context, cfg Config, codec Codec) (Stats, error) {
 			}
 			return st, fmt.Errorf("fetch %s: %w", pipeline.DLQTopicPapers, fe.Err)
 		}
-		for _, rec := range fs.Records() {
+		recs := fs.Records()
+		if len(recs) > 0 {
+			lastProgress = time.Now()
+		}
+		for _, rec := range recs {
 			end, known := ends[rec.Partition]
 			if !known || rec.Offset >= end {
 				continue // written after the run started; not ours to replay

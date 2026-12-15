@@ -3,7 +3,16 @@
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
-## 0e. Итоги на 2026-12-15: H4 закрыта (читать первым, затем 0d, 0c, 0b, 0a и 0)
+## 0f. Итоги на 2026-12-15: C7 и мелкие правки кода (читать первым, затем 0e, 0d, 0c, 0b, 0a и 0)
+
+- **C7.** JMX-агент уже был в образе `connect` и отдавал `debezium_streaming_connected{server="cdc.registry"} 1`, Prometheus его собирал
+  (job `connect`). Не хватало самого алерта: добавлено правило `CdcDisconnected` (`max(...) < 1`, 5m, noData → Alerting), правил теперь 7,
+  шаг 12 скрипта H1 ждёт 7. На стенде после reload: inactive, health ok.
+- **P7-I1, C2-I1, S3-M2** закрыты (таблица раздела 2).
+- На стенде во время проверки горел `MartStale` по `dm_live_activity` (свежесть 15 мин): живого потока статей нет, harvester офлайн, новые
+  сообщения приходят только на прогонах DAG. С правками не связано.
+
+## 0e. Итоги на 2026-12-15: H4 закрыта
 
 Цель H4: срез снапшота OpenAlex (hep-ex), двойной прогон DAG `backfill_openalex`, сверка контрольных сумм.
 
@@ -232,18 +241,18 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 | CONSTRAINTS | `grafana_ro` с `readonly=2` может снимать лимиты запроса; нужен профиль с `CONSTRAINTS` | `platform/clickhouse/00_users.sql` |
 | MinIO | образ `bitnamilegacy/minio` архивный; к релизу выбрать другое S3-хранилище и записать ADR | `docker-compose.yml` |
 | S3-M1 | хвостовой tombstone или маркер транзакции в компактной теме удержит `CatchUp` до лимита (сейчас Debezium в режиме `rewrite` их не пишет) | `internal/registry/reader.go`, coder-1 |
-| S3-M2 | в `--repair` bronze читается трижды без закреплённого снапшота (узкое окно задвоения) | `reconcile.py`, coder-2 |
+| S3-M2 | закрыто 2026-12-15: `--repair` читает bronze из одного закреплённого снапшота Iceberg (`_pinned_bronze`, `VERSION AS OF`) | `reconcile.py` |
 | S3-M3 | `--accept-row-count` принимает и падение числа строк; ограничить ростом | `dq_run.py`, coder-2 |
 | S3-M6/M7 | `check_repair_allowed` вызывается только тестами; основной пул pgx без ограничения | coder-2 / coder-1 |
-| C2-I1 | `replay-dlq`: если брокер недоступен, цикл `PollFetches` крутится вечно (franz-go ретраит, таймаут 5 с глотается). Нужен общий idle-дедлайн (≈60 с без прогресса) с ошибкой «no progress» | `internal/replay/replay.go`, coder-1 |
+| C2-I1 | закрыто 2026-12-15: `replay-dlq` падает с «no progress», если 60 с (`Config.IdleTimeout`) не приходит ни одной записи | `internal/replay/replay.go` |
 | C2-I2 | Идемпотентность повтора `replay-dlq` действует только при том же `--since` (группа включает `--since`); at-least-once при сбое между публикацией и коммитом. Записать в runbook; `--reason` не валидируется в CLI | `docs/runbook.md` (tester), `cmd/harvester/main.go` |
 | P2-I1 | `check_sources:<src>` с `skipped` дублируются при повторе задачи; `GITHUB_TOKEN`, `MINIO_ROOT_PASSWORD`, `HARVESTER_DB_DSN` отдаются и api-server, и dag-processor (нужны только scheduler); Fernet-ключ и JWT-secret по умолчанию публичные (сменить вне dev) | `platform/airflow`, `docker-compose.yml`, coder-2 |
 | Тесты Spark в песочнице | нужны `ICEBERG_JAR`, `PYSPARK_PYTHON` и `PYSPARK_DRIVER_PYTHON` на python из venv, иначе `PYTHON_VERSION_MISMATCH` | среда |
-| Отложено в минимуме | алерты SourceStale, NoNewPapers, CdcDisconnected, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
+| Отложено в минимуме | алерты SourceStale, NoNewPapers, EtlRunFailed; дашборды research-trends, hep-software-impact, live-activity | `platform/grafana`, coder-2 |
 | P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
 | P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
 | S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; релизы GitHub только с первой страницы | стенд владельца (H3) |
-| P7-I1 | `backfill_openalex.py`: пустой `--snapshot-path ""` разрешается в сам корень `BACKFILL_ROOT` и джоба обходит всю папку (из DAG недостижимо, через `steps.sh` возможно) — отклонять с кодом 2 | `platform/spark/backfill_openalex.py`, coder-2 |
+| P7-I1 | закрыто 2026-12-15: пустой `--snapshot-path`, `.` или путь, равный самому `BACKFILL_ROOT`, дают код 2 | `platform/spark/backfill_openalex.py` |
 | P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
 | P7-live | проверено в H4 (HANDOFF 0e): настоящий снапшот (`data/jsonl/works/`), фильтр `topics.id:T10048`, двойной прогон: `written=0`, суммы silver и `dm_research_trends` равны, `approved_by` работает. Найден и исправлен месяц до 1970 в витринах | — |
 | Допущения | порог роста числа строк 50% и lookback 24 ч придумал кодер: владелец должен подтвердить | `thresholds.yaml` |
