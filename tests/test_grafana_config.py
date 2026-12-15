@@ -50,7 +50,9 @@ ALERTS = {
 }
 
 # CH-запросы алертов из таблицы спеки.
-Q_DQ_FAILED = "SELECT count() AS value FROM v_dq_last_run WHERE success=0"
+# DqFailed поднимают только проверки severity='error'; провал warn-проверки алерт не поднимает (решение владельца 2026-12-15:
+# на стенде warn papers_positive:last_closed_month горел из-за пустого месяца при успешном DAG).
+Q_DQ_FAILED = "SELECT count() AS value FROM v_dq_last_run WHERE success=0 AND severity='error'"
 Q_RECON_MISMATCH = "SELECT count() AS value FROM v_recon_24h WHERE status!='ok'"
 Q_ETL_RUN_FAILED = "SELECT count() AS value FROM v_etl_last_run WHERE status='failed'"
 
@@ -185,6 +187,16 @@ def test_rule_condition_refers_existing_refid(title):
     ref_ids = [d.get("refId") for d in r.get("data") or []]
     assert len(ref_ids) == len(set(ref_ids)), f"duplicate refId in {title}: {ref_ids}"
     assert r.get("condition") in ref_ids, f"condition {r.get('condition')!r} not in {ref_ids}"
+
+
+def test_dq_failed_rule_counts_only_error_severity():
+    rules = {r.get("title"): r for r in _load_rules()}
+    sqls = [
+        (d.get("model") or {}).get("rawSql") or ""
+        for d in rules["DqFailed"].get("data") or []
+        if d.get("datasourceUid") == "clickhouse"
+    ]
+    assert sqls == [Q_DQ_FAILED], f"DqFailed query = {sqls}"
 
 
 def test_rules_datasources_and_ch_objects_granted():
@@ -372,6 +384,18 @@ def test_dq_failed_counts_only_last_run_per_suite(local_ch):
     local_ch.q(ins + "('g1','d1','gold','e1','error',1,'',now()-7200),"
                      "('g2','d2','gold','e1','error',0,'',now()-3600),"
                      "('g2','d2','gold','e2','error',1,'',now()-3600)")
+    assert _scalar(local_ch, Q_DQ_FAILED) == 1
+
+
+def test_dq_failed_ignores_warn_failures(local_ch):
+    ins = "INSERT INTO scipulse.ops_dq_results VALUES "
+    # последний прогон: провалена только warn-проверка → алерт не поднимается.
+    local_ch.q(ins + "('w1','d1','gold_post','papers_positive:last_closed_month','warn',0,'papers=0',now()-60),"
+                     "('w1','d1','gold_post','e2','error',1,'',now()-60)")
+    assert _scalar(local_ch, Q_DQ_FAILED) == 0
+    # тот же набор, новый прогон: провалена error-проверка → 1.
+    local_ch.q(ins + "('w2','d2','gold_post','papers_positive:last_closed_month','warn',0,'papers=0',now()),"
+                     "('w2','d2','gold_post','e2','error',0,'',now())")
     assert _scalar(local_ch, Q_DQ_FAILED) == 1
 
 

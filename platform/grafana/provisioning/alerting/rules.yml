@@ -159,7 +159,7 @@ groups:
               queryType: table
               editorType: sql
               format: 1
-              rawSql: "SELECT count() AS value FROM v_dq_last_run WHERE success=0"
+              rawSql: "SELECT count() AS value FROM v_dq_last_run WHERE success=0 AND severity='error'"
           - refId: B
             relativeTimeRange: {from: 600, to: 0}
             datasourceUid: __expr__

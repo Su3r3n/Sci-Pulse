@@ -82,7 +82,7 @@
 | DlqRateHigh | `sum by (source)(increase(harvester_dlq_total[15m])) / clamp_min(sum by (source)(increase(harvester_fetched_total[15m])),1)` > 0.05 | 15m | OK |
 | CdcDisconnected | `max(debezium_streaming_connected{server="cdc.registry"})` < 1 | 5m | Alerting |
 | MartStale | `SELECT count() AS value FROM v_mart_freshness WHERE (mart!='dm_live_activity' AND fresh_at < now()-INTERVAL 26 HOUR) OR (mart='dm_live_activity' AND fresh_at < now()-INTERVAL 15 MINUTE)` | 0 | OK |
-| DqFailed | `SELECT count() AS value FROM v_dq_last_run WHERE success=0` | 0 | OK |
+| DqFailed | `SELECT count() AS value FROM v_dq_last_run WHERE success=0 AND severity='error'` (проверки `warn` алерт не поднимают; решение владельца 2026-12-15) | 0 | OK |
 | ReconMismatch | `SELECT count() AS value FROM v_recon_24h WHERE status!='ok'` | 0 | OK |
 | EtlRunFailed | `SELECT count() AS value FROM v_etl_last_run WHERE status='failed'` | 0 | OK |
 

@@ -1,7 +1,30 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живая проверка H1 в процессе)
+# Записка для передачи работы: Волна 1 закрыта, Волна 2 идёт (код S3+S4 написан, живая проверка H1 пройдена, дальше H2–H4)
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
+
+## 0b. Итоги на 2026-12-15: H1 закрыта на Windows (читать первым, затем 0a и 0)
+
+Стенд: Windows, Docker Desktop (диск на `F:\DockerDesktopWSL`, ≈ 23,5 ГБ ОЗУ; на `C:` свободно всего 18 ГБ). **Скрипт H1: 15/15 PASS**, включая `14_etl_run`.
+**DAG `scipulse_etl` прошёл целиком `success` трижды**: плановый `scheduled__2026-12-15T03:00` (исправление окна `INTERVAL_START` подтверждено вживую:
+`reconcile` success) и два ручных. В `ops_pipeline_runs` по строке на каждую из 11 задач в каждом прогоне. rows_out ручного прогона после сида:
+`check_sources` 3, `harvest` 8, `bronze_ingest` 8, `bronze_to_silver` 8, `enrich_projects` 6, `link_entities` 4, `dq_silver` 30, `gold_trends` 5, `gold_impact` 4,
+`dq_gold` 2, `reconcile` 0 (`hours=24 pairs=0`: стек поднят с нуля около 06:30, а окно закрывается раньше, так что сравнивать нечего; панель «Reconciliation 24h» пуста по той же причине).
+Grafana: 6 правил, все `health: ok` и `inactive`; на дашборде pipeline-health все 9 панелей отвечают без ошибок (проверено через `/api/ds/query`).
+
+Что выяснилось:
+1. **Сид реестра не входит в скрипт H1.** На свежем стеке реестр пуст: `enrich_projects` пишет «No active projects or repos in ClickHouse registry»,
+   `link_entities`/`gold_impact` дают 0 строк, витрина `dm_hep_software_impact` пустая, горит `MartStale`. После сида (README, `reference/seed_registry.py`)
+   цепочка даёт ненулевые строки и `MartStale` гаснет. Добавить сид в скрипт H1 владелец пока не решал.
+2. **`DqFailed` горел от warn-проверки** `papers_positive:last_closed_month` (в ноябре 2026 ноль статей: офлайн-кэш датирован 2024 годом) при успешном DAG.
+   Решение владельца: алерт поднимают только проверки `severity='error'`. Правка в `rules.yml` и спеке `wave2-s3-round3-spec.md`, тесты в `tests/test_grafana_config.py`.
+3. Если стек уже работает и в это время запустить скрипт H1, шаг `08_up_full` пересоздаёт контейнеры Airflow и убивает идущую задачу: лог обрывается без ошибки,
+   строка в `ops_pipeline_runs` не пишется. Дальше её подхватывает retry; дефекта в коде здесь нет.
+4. Мелочи: панель «Consumer lag» один раз показала −3 (вероятно, kafka-exporter читает смещения в разные моменты); на Windows тест `test_script_is_valid_bash`
+   падает из-за WSL-`bash` с путём через обратные слэши; живые тесты `test_grafana_config.py` без локального `clickhouse`/`chdb` пропускаются
+   (сценарий DqFailed проверен через `clickhouse local` в контейнере).
+
+Следующее по плану из раздела 0: H2 (GitHub и Zenodo, нужен `GITHUB_TOKEN`), H3, H4.
 
 ## 0a. Итоги на 2026-12-14: H1 на Ubuntu (читать первым, затем раздел 0)
 
