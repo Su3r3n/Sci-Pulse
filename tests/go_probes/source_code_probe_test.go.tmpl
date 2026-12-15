@@ -524,10 +524,11 @@ func TestProbeZenodoQueryPaginationAndRecords(t *testing.T) {
 			return
 		}
 		q := r.URL.Query()
-		if q.Get("q") != `related.identifier:"https://github.com/o/r"` || q.Get("size") != "100" || q.Get("sort") != "mostrecent" {
+		// size 25: anonymous Zenodo rejects size > 25 with HTTP 400 (H2 live, 2026-12-15).
+		if q.Get("q") != `related.identifier:"https://github.com/o/r"` || q.Get("size") != "25" || q.Get("sort") != "mostrecent" {
 			t.Errorf("first page query=%v", q)
 		}
-		_, _ = w.Write([]byte(tpZenodoPage(srvURL+"/records?page=2&size=100", 1, 2)))
+		_, _ = w.Write([]byte(tpZenodoPage(srvURL+"/records?page=2&size=25", 1, 2)))
 	}))
 	defer srv.Close()
 	srvURL = srv.URL
@@ -564,7 +565,8 @@ func TestProbeZenodoSinceAddsUpdatedRange(t *testing.T) {
 	defer srv.Close()
 	src := NewZenodoSource(ZenodoConfig{BaseURL: srv.URL, Metrics: metrics.New(prometheus.NewRegistry())})
 	_ = tpFetch(t, src, Job{Repos: []string{"o/r"}, Since: "2026-12-01T00:00:00Z"})
-	want := `related.identifier:"https://github.com/o/r" AND updated:[2026-12-01T00:00:00Z TO *]`
+	// The date is quoted: unquoted, its ":" and "+" break the query and Zenodo matches every record (H2 live).
+	want := `related.identifier:"https://github.com/o/r" AND updated:["2026-12-01T00:00:00Z" TO *]`
 	if got, _ := q.Load().(string); got != want {
 		t.Fatalf("q=%q, want %q", got, want)
 	}

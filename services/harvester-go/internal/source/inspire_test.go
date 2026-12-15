@@ -8,7 +8,7 @@ package source
 //	type InspireConfig struct {
 //		BaseURL         string        // default https://inspirehep.net/api; requests go to {BaseURL}/literature
 //		Query           string        // general query, default "primarch hep-ex"
-//		PageSize        int           // default 100
+//		PageSize        int           // default 25 (was 100; H3 live: 100 hits reached 32 MB, OOM at 128m)
 //		PoliteDelay     time.Duration // min 1s: 0 or anything lower still means 1s
 //		InitialLookback time.Duration // first run without cursor: du >= Now()-InitialLookback (default 168h)
 //		Offline         bool
@@ -110,13 +110,13 @@ func TestInspireFollowsLinksNextAndStopsWithoutIt(t *testing.T) {
 		switch calls.Add(1) {
 		case 1:
 			q := r.URL.Query()
-			if q.Get("size") != "100" {
-				t.Errorf("size = %q, want 100", q.Get("size"))
+			if q.Get("size") != "25" {
+				t.Errorf("size = %q, want 25 (default)", q.Get("size"))
 			}
 			if q.Get("fields") == "" {
 				t.Error("fields must be set")
 			}
-			_, _ = w.Write([]byte(inspirePage(2, srvURL+"/api/literature?q=x&size=100&page=2", 1)))
+			_, _ = w.Write([]byte(inspirePage(2, srvURL+"/api/literature?q=x&size=25&page=2", 1)))
 		case 2:
 			if r.URL.Query().Get("page") != "2" {
 				t.Errorf("second request must follow links.next, got %s", r.URL.RawQuery)

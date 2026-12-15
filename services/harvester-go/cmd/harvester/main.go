@@ -66,7 +66,7 @@ type appConfig struct {
 
 	InspireBaseURL         string        `env:"INSPIRE_BASE_URL" default:"https://inspirehep.net/api"`
 	InspireDefaultQuery    string        `env:"INSPIRE_DEFAULT_QUERY" default:"primarch hep-ex"`
-	InspirePageSize        int           `env:"INSPIRE_PAGE_SIZE" default:"100"`
+	InspirePageSize        int           `env:"INSPIRE_PAGE_SIZE" default:"25"`
 	InspirePoliteDelay     time.Duration `env:"INSPIRE_POLITE_DELAY" default:"1s"` // never below 1s
 	InspireInitialLookback time.Duration `env:"INSPIRE_INITIAL_LOOKBACK" default:"168h"`
 

@@ -18,9 +18,11 @@ import (
 )
 
 const (
-	defaultInspireBaseURL  = "https://inspirehep.net/api"
-	defaultInspireQuery    = "primarch hep-ex"
-	defaultInspirePageSize = 100
+	defaultInspireBaseURL = "https://inspirehep.net/api"
+	defaultInspireQuery   = "primarch hep-ex"
+	// 25, not 100: a page of 100 hits with full author lists (collaboration papers, thousands of authors
+	// with affiliations) reached 32 MB and the harvester (mem_limit 128m) was OOM-killed (H3 live, 2026-12-15).
+	defaultInspirePageSize = 25
 	defaultInspireLookback = 168 * time.Hour
 	minInspirePoliteDelay  = time.Second
 	inspireMaxRetries      = 5
@@ -34,7 +36,7 @@ type InspireConfig struct {
 	BaseURL string // default https://inspirehep.net/api; requests go to {BaseURL}/literature
 	// Query is the general query for jobs without keywords or topics (default "primarch hep-ex").
 	Query    string
-	PageSize int // default 100
+	PageSize int // default 25 (see defaultInspirePageSize)
 	// PoliteDelay is the pause between requests. It is never below 1 s: 0 or a smaller value means 1 s.
 	PoliteDelay time.Duration
 	// InitialLookback bounds the first run without a cursor: du >= now - InitialLookback (default 168 h).
