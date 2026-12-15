@@ -4,15 +4,6 @@ paper_key,repo_full_name,rule,label,note
 10.5281/zenodo.4341376,scikit-hep/awkward,R1,1,"предложено Claude: статья об Awkward Array, ссылка в comments; офлайн-фикстура, не живые данные"
 10.1016/j.cpc.2024.109001,xrootd/xrootd,R1,1,"предложено Claude: статья о ROOT, ссылка на xrootd в links (удалённое чтение в ROOT идёт через XRootD); в аннотации XRootD нет, сомнение; офлайн-фикстура, не живые данные"
 10.1088/1742-6596/2438/1/012010,xrootd/xrootd,R1,1,"предложено Claude: статья о XRootD 5, ссылка в аннотации; офлайн-фикстура, не живые данные"
-10.1007/jhep06(2025)256,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a portal»)
-10.1007/jhep07(2024)212,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a portal»)
-10.1016/j.nima.2020.164657,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a positron moderator»)
-10.1088/1742-6596/2374/1/012126,acts-project/acts,R3,0,предложено Claude: acts как глагол («also acts as a photocathode»)
-10.1103/p5nz-95m3,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a case study»)
-10.2172/1856010,acts-project/acts,R3,0,предложено Claude: acts как глагол («acts as a single particle»)
-10.1016/j.physrep.2025.08.002,cms-analysis/higgsanalysis-combinedlimit,R3,0,предложено Claude: combine как глагол («combine the results»)
-2504.21417,cms-analysis/higgsanalysis-combinedlimit,R3,0,предложено Claude: combine как глагол («combine the high-energy reach»)
-2612.17536,cms-analysis/higgsanalysis-combinedlimit,R3,0,"предложено Claude: combine как глагол, статья по теории N=4 SYM"
 10.1088/2632-2153/ae51dd,fastmachinelearning/hls4ml,R3,1,предложено Claude: модель синтезирована для FPGA через hls4ml
 10.1145/3777387,fastmachinelearning/hls4ml,R3,1,предложено Claude: алгоритм интегрирован в библиотеку hls4ml
 10.1145/3801979,fastmachinelearning/hls4ml,R3,1,предложено Claude: статья о самой платформе hls4ml

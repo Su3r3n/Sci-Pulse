@@ -140,3 +140,13 @@ def test_unknown_argument_is_rejected(capsys):
     assert _run(seed, reg, ["--extend"]) == 2
     assert reg.calls == []
     assert "--extended" in capsys.readouterr().err
+
+
+def test_project_names_are_not_common_words():
+    """R3 ищет имя проекта целым словом без учёта регистра: имя-омоним даёт ложные связи (H3: ACTS, Combine)."""
+    seed = _load()
+    prose = ("a new feeble interaction acts as a portal; the target acts as a moderator; "
+             "it is impossible to combine the results; our derivations combine the Ward identity")
+    for p in seed.PROJECTS + seed.EXTRA_PROJECTS:
+        hit = re.search(r"(?<![\w-])" + re.escape(p["name"]) + r"(?![\w-])", prose, re.IGNORECASE)
+        assert hit is None, f"{p['slug']}: name {p['name']!r} matches ordinary prose"

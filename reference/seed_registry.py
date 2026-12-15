@@ -76,9 +76,11 @@ EXTRA_PROJECTS = [
      "repos": [("scikit-hep/awkward", True)], "institutions": ["Princeton U."]},
     {"slug": "coffea", "name": "coffea", "keywords": ["coffea"],
      "repos": [("scikit-hep/coffea", True)], "institutions": ["Fermilab"]},
-    {"slug": "combine", "name": "Combine", "keywords": ["CMS Combine", "HiggsAnalysis-CombinedLimit"],
+    # Имена ACTS и Combine не годятся: R3 ищет имя проекта целым словом без учёта регистра, и «acts as», «combine the
+    # results» давали ложные связи (H3: 9 из 9 таких кандидатов неверные, docs/benchmarks/links-precision.md).
+    {"slug": "combine", "name": "CMS Combine", "keywords": ["CMS Combine", "HiggsAnalysis-CombinedLimit"],
      "repos": [("cms-analysis/HiggsAnalysis-CombinedLimit", True)], "institutions": ["CERN"]},
-    {"slug": "acts", "name": "ACTS", "keywords": ["A Common Tracking Software", "ACTS tracking"],
+    {"slug": "acts", "name": "A Common Tracking Software", "keywords": ["A Common Tracking Software", "ACTS tracking"],
      "repos": [("acts-project/acts", True)], "institutions": ["CERN"]},
     {"slug": "hls4ml", "name": "hls4ml", "keywords": ["hls4ml"],
      "repos": [("fastmachinelearning/hls4ml", True)], "institutions": ["Fermilab", "CERN"]},
