@@ -3,7 +3,31 @@
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
-## 0. Итоги на 2026-12-12 (читать первым)
+## 0a. Итоги на 2026-12-14: H1 на Ubuntu (читать первым, затем раздел 0)
+
+Стенд: Ubuntu, Docker без Docker Desktop, 64 ГБ ОЗУ. Шаги 01–09, 11–13 скрипта H1 зелёные (образы, стек `core`+`full`, импорт DAG, Prometheus, 6 правил Grafana).
+**DAG `scipulse_etl` впервые прошёл почти целиком:** в прогоне `scheduled__2026-12-14T03:00:00+00:00` все задачи `success`
+(`harvest`, `bronze_ingest`, `bronze_to_silver`, `enrich_projects`, `link_entities`, `dq_silver` 30 проверок/0 ошибок, `gold_trends`, `gold_impact`, `dq_gold` rows_out=2), **кроме `reconcile`**.
+Подсчёт строк `ops_pipeline_runs` и rows_out всех Spark-задач ещё не сделан.
+
+Найдено и исправлено (в рабочем дереве, **не закоммичено**, ждёт команды владельца «коммить и пушь»):
+1. **Гонка в `scripts/h1_live_check.sh`.** После `up --wait` DAG ещё нет в базе: `dags unpause` отвечает «No paused DAGs were found» с кодом 0,
+   DAG создаётся на паузе, прогон висит в `queued` все 40 минут (шаги 10 и 14 FAIL). Теперь скрипт ждёт до 5 минут появления 4 DAG и перед `trigger` проверяет `is_paused False`.
+2. **`airflow-api-server` у лимита памяти (768m):** ~690 МБ анонимной памяти, кэш файлов выдавлен, Execution API отвечал задачам 10–24 с,
+   клиент Task SDK исчерпал повторы, задача (`dq_silver`) упала с пустым логом и ошибкой «not found in serialized_dag table» в планировщике.
+   `mem_limit` поднят до 1536m (бюджет `full` ≈ 14,05 ГБ из 15). На работающем контейнере уже применено `docker update --memory 1536m`.
+3. В `docker-compose.yml` в рабочем дереве была случайная правка (отступ перед `name: scipulse`), из-за неё `docker compose` не читал файл; убрана по согласию владельца.
+Тесты: `tests/test_h1_live_findings.py` (4 теста, статические, без Docker); запуск `uvx --with pyyaml pytest tests/test_h1_live_findings.py -q` (pytest в системном python нет).
+
+**Найдено, НЕ исправлено (следующий шаг):** `reconcile` в плановом прогоне падает: `--window "2026-12-14T03:00:00+00:00..2026-12-14T03:00:00+00:00"`,
+«--window end must be after start». В Airflow 3 cron-расписание по умолчанию даёт `data_interval_start == data_interval_end` (CronTriggerTimetable),
+а `INTERVAL_START` в `platform/airflow/dags/scipulse_etl.py` подставляет `run_after - 1 день` только когда интервал не определён.
+Вариант правки: начало окна = конец − 1 день, если `data_interval_start` пуст или не меньше конца; добавить тест в `tests/test_dags.py`. В ручном прогоне `reconcile` проходил.
+
+Прочее: «Error in callback at index 0: str» в планировщике, когда исполнитель сам помечает задачу failed (колбэк Airflow тогда не вызывается, строка в `ops_pipeline_runs` может не записаться);
+в Spark-логах безвредное `load-spark-env.sh: ps: command not found`. На момент записки в очереди стоит ручной прогон `manual__2026-12-14T11:34:24...` (max_active_runs=1).
+
+## 0. Итоги на 2026-12-12
 
 **Код Волны 2 написан и запушен** (ветка `claude/upbeat-goodall-bw07ld`, на момент записки последний коммит `5c87aa5`, PR не создавался):
 S3 (минимум): C2, C3, C7, M3, M6, P2 (Airflow), P4 (Grafana: 6 алертов из 10, один дашборд pipeline-health из 4);

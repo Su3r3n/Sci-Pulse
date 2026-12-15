@@ -465,7 +465,8 @@ services:
   airflow-api-server:
     <<: *airflow-common
     restart: unless-stopped
-    mem_limit: 768m
+    # 768m не хватало: при ~690 МБ анонимной памяти API трэшил (ответы задачам 10-24 с), задачи падали по таймауту клиента (H1, 2026-12-14).
+    mem_limit: 1536m
     ports:
       - "127.0.0.1:8089:8080"
     depends_on:
