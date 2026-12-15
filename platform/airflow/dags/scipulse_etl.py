@@ -16,8 +16,14 @@ STEPS = "bash /opt/etl/steps.sh"
 # Для них подставляется dag_run.run_after (время запуска), поэтому DAG работает и по расписанию, и при ручном запуске.
 RUN_TS = "{{ ts_nodash | default(dag_run.run_after.strftime('%Y%m%dT%H%M%S'), true) }}"
 INTERVAL_END = "{{ (data_interval_end | default(dag_run.run_after, true)).isoformat() }}"
+# Начало окна: data_interval_start только если он есть и строго меньше конца. У планового запуска по cron (Airflow 3,
+# CronTriggerTimetable) data_interval_start == data_interval_end, окно нулевой длины reconcile отвергает
+# ("--window end must be after start"); тогда окно это сутки до конца. Так же для запуска вручную (интервала нет).
 INTERVAL_START = (
-    "{{ (data_interval_start | default(dag_run.run_after - macros.timedelta(days=1), true)).isoformat() }}"
+    "{{ (data_interval_start"
+    " if (data_interval_start is defined and data_interval_start and data_interval_end is defined"
+    " and data_interval_start < data_interval_end)"
+    " else ((data_interval_end | default(dag_run.run_after, true)) - macros.timedelta(days=1))).isoformat() }}"
 )
 DQ_ARGS = f"--run-id {{{{ ti.task_id }}}}-{RUN_TS}-{{{{ ti.try_number }}}} --dag-run-id {{{{ run_id }}}}"
 
