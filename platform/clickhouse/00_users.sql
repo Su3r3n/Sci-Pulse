@@ -2,11 +2,22 @@ CREATE DATABASE IF NOT EXISTS scipulse;
 
 -- readonly = 2, а не 1: плагин Grafana для ClickHouse в каждом запросе выставляет max_execution_time,
 -- а в режиме readonly = 1 любые настройки менять нельзя (code 164). Запись всё равно запрещена: выданы только SELECT.
+-- Профиль с CONSTRAINTS: readonly = 2 разрешает менять настройки запроса, поэтому без границ grafana_ro мог бы снять
+-- лимиты (max_execution_time = 0). Плагин ставит max_execution_time сам (таймаут запроса <= 60 с): это в границах.
+-- OR REPLACE: повторный ch-init обновляет уже существующий профиль.
+-- MAX 60 for max_execution_time: the Grafana plugin sends queryTimeout + 3-4 s (measured 30 -> 34, 60 -> 64),
+-- so datasources.yml keeps queryTimeout at 50 (tests/test_check_env.py checks the margin).
+CREATE SETTINGS PROFILE OR REPLACE grafana_ro_profile
+  SETTINGS readonly = 2,
+           max_execution_time = 30 MIN 1 MAX 60,
+           max_memory_usage = 800000000 MIN 100000000 MAX 1000000000;
+
 CREATE USER IF NOT EXISTS grafana_ro
   IDENTIFIED WITH plaintext_password BY '${CLICKHOUSE_GRAFANA_PASSWORD}'
-  SETTINGS readonly = 2;
--- CREATE ... IF NOT EXISTS не меняет уже существующего пользователя, поэтому настройка задаётся ещё и явно.
-ALTER USER grafana_ro SETTINGS readonly = 2;
+  SETTINGS PROFILE 'grafana_ro_profile';
+-- CREATE ... IF NOT EXISTS не меняет уже существующего пользователя, поэтому профиль назначается ещё и явно
+-- (ALTER заменяет прежние настройки пользователя, в том числе голый readonly = 2).
+ALTER USER grafana_ro SETTINGS PROFILE 'grafana_ro_profile';
 
 GRANT SELECT ON scipulse.dm_research_trends TO grafana_ro;
 GRANT SELECT ON scipulse.dm_hep_software_impact TO grafana_ro;

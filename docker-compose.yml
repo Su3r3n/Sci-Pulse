@@ -48,14 +48,13 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__PARALLELISM: 4
     AIRFLOW__CORE__LOAD_EXAMPLES: "False"
-    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-46BKJoQYlPPOexq0OhDZnIlNepKFf87WFwLbfzqDDho=}
-    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-scipulse-airflow-jwt-dev-secret-change-me}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?set AIRFLOW_FERNET_KEY in .env (see .env.example)}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET in .env (see .env.example)}
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:-airflow_dev_pass}@postgres:5432/${AIRFLOW_DB:-airflow}
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
     AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USER:-admin}:admin
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/state/simple_auth_manager_passwords.json
-    HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
     KAFKA_BROKERS: kafka:9092
     SCHEMA_REGISTRY_URL: http://schema-registry:8081
     HARVESTER_MODE: ${HARVESTER_MODE:---offline}
@@ -64,7 +63,12 @@ x-airflow-common: &airflow-common
     OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
     OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
     OPENALEX_SORT: ${OPENALEX_SORT:-publication_date}
-    GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    # P2-I1: секреты задач (MINIO_ROOT_PASSWORD, GITHUB_TOKEN, HARVESTER_DB_DSN) есть только у airflow-scheduler (LocalExecutor
+    # исполняет задачи в нём); api-server и dag-processor их не получают, поэтому здесь пароль MinIO из spark-env обнулён.
+    MINIO_ROOT_PASSWORD: ""
+    # Колбэки (on_success/on_failure_callback) заданы в default_args, то есть уровня задач: их выполняет task runner в scheduler
+    # (LocalExecutor), а не dag-processor и не api-server. Пароль записи в ClickHouse есть только у scheduler.
+    CLICKHOUSE_SPARK_PASSWORD: ""
   volumes:
     - ./platform/airflow/dags:/opt/airflow/dags:ro
     - ./platform/etl:/opt/etl:ro
@@ -484,6 +488,12 @@ services:
     <<: *airflow-common
     restart: unless-stopped
     mem_limit: 3584m
+    environment:
+      <<: *airflow-env
+      CLICKHOUSE_SPARK_PASSWORD: ${CLICKHOUSE_SPARK_PASSWORD:-spark_writer_dev_pass}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev_pass}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
     depends_on:
       airflow-init:
         condition: service_completed_successfully

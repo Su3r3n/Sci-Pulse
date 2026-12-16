@@ -28,6 +28,13 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
 2. Добавить именованное правило в `internal/replay/` harvester с тестом.
 3. Проверить вхолостую: `harvester replay-dlq --reason <код> --since <RFC3339> --dry-run`, просмотреть вывод.
 4. Повторить без `--dry-run`. Следующий запуск DAG `scipulse_etl` доведёт записи до silver.
+5. **Идемпотентность повтора.** Позиция в `dlq.papers` хранится в группе консьюмера
+   `harvester-replay-dlq-<reason>-<since>`: `--since` входит в имя группы. Повтор с **тем же** `--reason` и `--since`
+   продолжает с закоммиченной позиции и не публикует записи заново; с другим `--since` группа новая, и DLQ читается с начала.
+   Поэтому для повтора передавайте то же значение `--since`, что и в первом запуске.
+6. **Гарантия at-least-once.** Если процесс упал между публикацией исправленных записей и коммитом позиции, следующий запуск
+   опубликует их ещё раз: в bronze возможен дубль, silver дедуплицирует `MERGE` по ключу.
+7. `--reason` проверяется по списку именованных правил replay. Неизвестный код завершает команду с кодом 2 до чтения Kafka.
 
 ## 3. Расхождение сверки
 
@@ -61,6 +68,41 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
    silver: `steps.sh backfill_openalex --checksum-only` (с теми же `SNAPSHOT_PATH`, `FILTER` в env), печатает `checksum=<count>:<xor>`;
    витрина: `SELECT count(), groupBitXor(cityHash64(month, topic_l1, topic_l2, papers, avg_citations, papers_with_code)) FROM scipulse.dm_research_trends`.
 4. Статьи раньше 1970 года остаются в silver, но в витрины не попадают: `month` в ClickHouse типа `Date` (`common.MART_MIN_DATE`).
+
+## Счётчики бэкфилла: `bad` и `lines` (P7-I2)
+
+`backfill_openalex` считает `lines`, `bad`, `filtered_out`, `invalid` аккумуляторами Spark. Если Spark повторяет задачу или
+стадию (сбой исполнителя, спекулятивное выполнение), аккумулятор может посчитать те же строки дважды. Результат записи (silver)
+от этого не страдает, но отношение `bad / lines` и порог `BACKFILL_MAX_BAD_RATIO` (1 % по умолчанию) становятся неточными.
+
+Что делать оператору:
+1. Если джоба отказала с `bad lines X/Y exceed BACKFILL_MAX_BAD_RATIO` и доля близка к порогу (например, 0,8-1,3 %), не
+   считать отказ достоверным: найти повторы задач Spark (`retry`, `Resubmitted`) в логе задачи Airflow; Spark UI (`http://127.0.0.1:4040`) опубликован только у сервиса `spark` при ручном запуске `docker compose run --service-ports spark ...`, а DAG запускает Spark внутри `airflow-scheduler`, где порт не опубликован.
+2. При повторах перезапустить задачу: перезапуск идемпотентен (раздел «Бэкфилл OpenAlex», п. 3), снимать счётчики с чистого прогона.
+3. Если доля стабильно выше порога и повторов нет, источник действительно содержит битые строки: исправить разбор или файл,
+   порог ради одного случая не менять.
+4. Контрольные суммы (`--checksum-only`) от аккумуляторов не зависят: ими проверять итог.
+
+## GH Archive (источник `gharchive`)
+
+События GitHub за час (`code_event.v1` в `raw.code.events`). Подробности и таблица источников: `docs/sources.md`.
+
+1. **Включение.** `gharchive` не входит в `--sources` по умолчанию: добавить явно, например
+   `--sources openalex,arxiv,inspire,github,zenodo,gharchive`. Настройки через env harvester (`.env`):
+   `GHARCHIVE_BASE_URL` (`https://data.gharchive.org`), `GHARCHIVE_INITIAL_LOOKBACK` (24h), `GHARCHIVE_MAX_HOURS_PER_PASS` (6),
+   `GHARCHIVE_SPEED` (0: без пауз, 60: час событий за минуту), `GHARCHIVE_CACHE_RETENTION` (48h).
+2. **Курсор** — `harvest_cursors(source='gharchive', scope='global')`, значение `YYYY-MM-DD-HH`; двигается на час только
+   после подтверждения Kafka всех событий часа. Повтор часа безопасен: дубли снимает `MERGE` по `event_id`.
+3. **Кеш.** Скачанные часы лежат в `data/cache/live/gharchive/YYYY-MM-DD-H.json.gz`. Ротация: при проходе удаляются файлы не новее
+   курсора и старше `GHARCHIVE_CACHE_RETENTION`; повреждённый файл удаляется при ошибке чтения и скачивается заново.
+   Вручную чистить можно любые файлы каталога (курсор в Postgres, не в кеше). Офлайн-режим читает `data/cache/gharchive/`.
+4. **Час ещё не опубликован** (404 для свежего часа): штатно, проход останавливается без сдвига курсора и повторяется позже.
+5. **Пропущенный час.** 404 для часа старше 6 ч считается окончательным: час пропускается, только если следующий час
+   доступен (HEAD 200); счётчик `harvester_gharchive_missing_hours_total` растёт, в логе warn. Проверить:
+   `curl -s http://127.0.0.1:8082/metrics | grep gharchive_missing_hours`. Пропуск автоматически не восполняется: данные
+   за этот час не придут, пока файл не появится у источника. Если он появился позже, вернуть курсор на час раньше пропуска
+   (`UPDATE harvest_cursors SET cursor_value=... WHERE source='gharchive'` в базе harvester) и запустить проход: дубли снимет `MERGE`.
+   Если файла нет и у источника, зафиксировать дыру в отчёте о данных.
 
 ## Пересоздание озера (Iceberg) и checkpoint bronze
 
@@ -121,7 +163,7 @@ curl -s -X DELETE http://127.0.0.1:8084/api/v1/stress-test                      
 - Скрипты останавливают сервисы только через `docker compose stop|kill|start`; тома не трогаются. Если скрипт прерван посреди
   сбоя, поднять остановленный сервис: `docker compose --profile core --profile full start <kafka|connect|clickhouse>`.
 - Результаты: `docs/benchmarks/{bench,chaos}.md`, `bench.csv`, `chaos_log.csv` (разметка сбоев для части 2).
-- **C3 (ClickHouse остановлен) может потерять блок Kafka engine** (~1 с потока, `docs/benchmarks/chaos.md`, «История»): после
+- **C3 (ClickHouse остановлен) может потерять блок Kafka engine** (~1 с потока; один раз из 12 прогонов, ADR-010): после
   старта ClickHouse проверить сверку за окно сбоя (`steps.sh reconcile --window 'S..E'`, статусы в `ops_reconciliation`)
   и при `loss`/`duplicate` выполнить `--repair` по часу (раздел 3).
 - harvester держит `GOMEMLIMIT=96MiB` при `mem_limit 128m`; если живой проход снова получит OOM (код 137), уменьшить

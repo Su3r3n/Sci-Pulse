@@ -47,5 +47,15 @@ S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] S5-4. scripts/chaos.py, C1–C5 PASS (C3 и C5 со второго прогона; находки: потеря блока Kafka engine при остановке CH, OOM harvester на INSPIRE — исправлен) | исп.: tester, прогон: оркестратор
 - [x] S5-5. kafka_num_consumers 1 -> 3: задержка выше вдвое, оставлено 1
 - [x] S5-6. runbook (нагрузка и chaos), HANDOFF 0i
-- [ ] S6. Хвосты Волны 2 (HANDOFF раздел 2), потеря блока Kafka engine в C3, бронза большого объёма, CI (S6-4), GH Archive (C6), релиз v1.0
+
+## Волна 3, S6: хвосты, CI, GH Archive, релиз v1.0 (план: docs/plans/wave3-s6-plan.md, утверждён 2026-12-16)
+
+- [x] S6-T1. Хвосты Go: S3-M1 (CatchUp с маркером транзакции, KeepControlRecords + ReadCommitted), S3-M7 (HARVESTER_DB_MAX_CONNS), C2-I2 (проверка --reason) | исп.: coder-1 (sonnet)
+- [x] S6-C6. Источник gharchive: поток json.gz, фильтр по репозиториям реестра, курсор по часам, кеш с ротацией; живьём 23 ч за 45 с, пик ~15 МиБ, события в live_code_1m | исп.: coder-1, прогон: оркестратор
+- [x] S6-T2. Хвосты Spark/CH/Airflow: P6-I1 (?U), CONSTRAINTS для grafana_ro (проверено на стенде, queryTimeout 50), P2-I1 (секреты только у scheduler, Fernet ротирован, scripts/check_env.py); m8, MERGE OR, S3-M3, S3-M6 были закрыты раньше | исп.: coder-2 (sonnet)
+- [x] S6-K. Потеря блока Kafka engine в C3: 10 прогонов (stop ×5, kill ×5) без потерь, ADR-010 (известное ограничение) | оркестратор
+- [x] S6-B. bronze_to_silver на 10k/100k/630k: найдены и исправлены OOM (окно по NULL arXiv, 2 партиции на батч, cache в куче); 74 / 823 / 4538 с | оркестратор
+- [x] S6-4. CI .github/workflows/ci.yml (go -race, pytest, spark, contracts FULL, dags, e2e по dispatch) | исп.: tester; прогон на GitHub — после пуша
+- [ ] S6-D. docs/contracts.md, runbook, ADR-008/009/010 — готово; README и отчёт docs/report.md — в работе
+- [ ] S6-R. Финальное ревью, проверка на чистом стенде (make nuke && make up-full — по команде владельца), PR в main, тег v1.0
 

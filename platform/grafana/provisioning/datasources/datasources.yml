@@ -20,6 +20,8 @@ datasources:
       username: grafana_ro
       protocol: native
       tlsSkipVerify: true
+      # Секунды. Плагин передаёт в max_execution_time значение на 3-4 с больше (замер 2026-12-16: 30 -> 34, 60 -> 64), а профиль grafana_ro_profile ограничивает его MAX 60; поэтому 50.
+      queryTimeout: "50"
     secureJsonData:
       password: ${CLICKHOUSE_GRAFANA_PASSWORD}
     editable: false

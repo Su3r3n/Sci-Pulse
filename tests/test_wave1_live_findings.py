@@ -129,7 +129,11 @@ def test_grafana_ro_can_set_query_settings_but_only_has_select():
     sql = (REPO_ROOT / "platform" / "clickhouse" / "00_users.sql").read_text(encoding="utf-8")
     grafana_block = sql.split("CREATE USER IF NOT EXISTS spark_writer")[0]
     code = "\n".join(l for l in grafana_block.splitlines() if not l.lstrip().startswith("--"))  # без комментариев
-    assert "SETTINGS readonly = 2" in code and "SETTINGS readonly = 1" not in code
-    assert "ALTER USER grafana_ro SETTINGS readonly = 2" in grafana_block  # чинит и уже созданного пользователя
+    # readonly = 2 задаётся в профиле grafana_ro_profile (с CONSTRAINTS), пользователь и ALTER ссылаются на профиль.
+    profile = re.search(r"CREATE SETTINGS PROFILE OR REPLACE grafana_ro_profile\s+SETTINGS(.*?);", code, re.S)
+    assert profile and re.search(r"readonly\s*=\s*2\b", profile.group(1)) and "readonly = 1" not in code
+    assert "max_execution_time" in profile.group(1) and "MIN 1 MAX 60" in profile.group(1)
+    assert "SETTINGS PROFILE 'grafana_ro_profile'" in code.split("ALTER USER grafana_ro")[0]  # CREATE USER
+    assert "ALTER USER grafana_ro SETTINGS PROFILE 'grafana_ro_profile'" in code  # чинит и уже созданного пользователя
     grants = [l for l in grafana_block.splitlines() if l.startswith("GRANT") and "grafana_ro" in l]
     assert grants and all(l.startswith("GRANT SELECT ON") for l in grants), "grafana_ro must keep SELECT-only grants"

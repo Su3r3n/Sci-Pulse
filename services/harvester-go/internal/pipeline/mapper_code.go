@@ -24,7 +24,7 @@ func (e *codeError) Error() string { return e.err.Error() }
 
 func newCodeError(reason string, err error) *codeError { return &codeError{reason: reason, err: err} }
 
-// processCode runs the code-source path: github and zenodo records go to raw.code.* and dlq.code.
+// processCode runs the code-source path: github, zenodo and gharchive records go to raw.code.* and dlq.code.
 func processCode(raw source.RawRecord, now time.Time) RouteResult {
 	topic := RawTopicFor(raw.Source)
 	dlqTopic := DLQTopicFor(topic)
@@ -68,6 +68,8 @@ func processCode(raw source.RawRecord, now time.Time) RouteResult {
 		m, err = mapGitHubRepo(raw)
 	case raw.Source == "github" && raw.Kind == "release":
 		m, err = mapGitHubRelease(raw)
+	case raw.Source == "gharchive":
+		m, err = mapGHArchiveEvent(raw)
 	case raw.Source == "zenodo":
 		m, err = mapZenodoRecord(raw)
 	default:

@@ -26,6 +26,9 @@ func Process(raw source.RawRecord, now time.Time) RouteResult {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	if raw.Source == "gharchive" {
+		return processGHArchive(raw, now)
+	}
 	if raw.Source == "github" || raw.Source == "zenodo" {
 		return processCode(raw, now)
 	}

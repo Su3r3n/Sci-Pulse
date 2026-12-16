@@ -54,8 +54,10 @@ def test_sources_md_has_github_and_zenodo_rows_and_gharchive_s6():
     assert gh and zen, "github and zenodo need their own rows"
     for r in gh + zen:
         assert "не реализовано" not in r and "unsupported source" not in r, r
+    # S6-C6: gharchive is implemented; its row documents the endpoint instead of the "S6" placeholder.
     gha = [r for r in rows if "`gharchive`" in r]
-    assert gha and any("S6" in r for r in gha)
+    assert gha and any("GHARCHIVE_BASE_URL" in r for r in gha)
+    assert all("unsupported source" not in r for r in gha)
 
 
 GITHUB = ROOT / "data" / "cache" / "github"

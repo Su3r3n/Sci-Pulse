@@ -9,6 +9,7 @@ import json
 from typing import Callable, Dict, List, Optional
 
 import requests
+from pyspark import StorageLevel
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.avro.functions import from_avro
 
@@ -103,7 +104,9 @@ def decode_records(df: DataFrame, resolver: Resolver, stats: Optional[dict] = No
                 ok = ok & F.col("_p")[field].isNotNull()
         else:
             ok = F.col("_p").isNotNull()
-        decoded = decoded.cache()
+        # S6-B: DISK_ONLY, not cache(): with MEMORY_AND_DISK a 630k-row batch overflowed the 2g driver heap when Spark
+        # pulled spilled blocks back into memory (BlockManager.maybeCacheDiskValuesInMemory).
+        decoded = decoded.persist(StorageLevel.DISK_ONLY)
         undecodable = decoded.filter(~ok).count()
         counters["undecodable"] += undecodable
         counters["skipped"] += undecodable

@@ -114,6 +114,11 @@ func (s *KafkaSink) EnsureSchemas(ctx context.Context, srClient *avro.Client, so
 				}
 			}
 			codeDLQ = true
+		case "gharchive":
+			if err := reg(SubjectFor(pipeline.RawTopicFor(src), pipeline.RecordCodeEvent), CodeEventSchemaV1); err != nil {
+				return err
+			}
+			codeDLQ = true
 		case "zenodo":
 			if err := reg(SubjectFor(pipeline.RawTopicFor(src), pipeline.RecordSoftware), SoftwareRecordSchemaV1); err != nil {
 				return err
