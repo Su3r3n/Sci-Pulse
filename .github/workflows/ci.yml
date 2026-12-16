@@ -8,6 +8,10 @@ on:
     branches: [main, "claude/**"]
   workflow_dispatch:
 
+# Docker Hub: у раннеров GitHub в docker config бывают неверные учётные данные (401, затем 429 «too many failed login attempts»); пустой конфиг = анонимное скачивание.
+env:
+  DOCKER_CONFIG: /tmp/scipulse-docker-anon
+
 permissions:
   contents: read
 
