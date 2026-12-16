@@ -81,7 +81,7 @@ jobs:
       - name: Сборка образа spark
         run: |
           cp .env.example .env
-          docker compose --profile spark build spark
+          for i in 1 2 3 4 5; do docker compose --profile core --profile spark build spark && break; [ "$i" = 5 ] && exit 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done
       - name: pytest platform/spark tests/spark
         run: |
           docker run --rm -u 0 -v "$PWD:/repo" -w /repo \
@@ -101,6 +101,7 @@ jobs:
       - name: Kafka и Schema Registry
         run: |
           cp .env.example .env
+          for i in 1 2 3 4 5; do docker compose --profile core pull kafka schema-registry && break; [ "$i" = 5 ] && exit 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done
           docker compose --profile core up -d --wait kafka schema-registry
       - name: Совместимость contracts/*.avsc с базой сравнения
         env:
@@ -135,6 +136,9 @@ jobs:
             "apache-airflow==3.0.6" apache-airflow-providers-standard \
             -c https://raw.githubusercontent.com/apache/airflow/constraints-3.0.6/constraints-3.11.txt
       - name: Тесты DAG
+        env:
+          AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/platform/airflow/dags
+          PYTHONPATH: ${{ github.workspace }}/platform/airflow/dags
         run: python -m pytest -q tests/test_dags.py tests/test_dag_window_templates.py -p no:cacheprovider
 
   e2e:
