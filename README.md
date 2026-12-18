@@ -1,308 +1,255 @@
-# Sci-Pulse
+# SciPulse
 
-[English](#english) · [Русский](#русский)
+[![CI](https://github.com/Su3r3n/Sci-Pulse/actions/workflows/ci.yml/badge.svg)](https://github.com/Su3r3n/Sci-Pulse/actions/workflows/ci.yml)
+![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![Spark 3.5](https://img.shields.io/badge/Spark-3.5-E25A1C?logo=apachespark&logoColor=white)
+![Kafka](https://img.shields.io/badge/Kafka-KRaft-231F20?logo=apachekafka&logoColor=white)
+![ClickHouse](https://img.shields.io/badge/ClickHouse-24.8-FFCC01?logo=clickhouse&logoColor=black)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
----
+**An event-driven data platform that tracks scientific publications and the open-source software behind them.**
 
-<a id="english"></a>
+SciPulse follows high-energy-physics software projects (ROOT, Rucio, XRootD and any project you register) and
+answers questions like *"which papers cite this project?"*, *"how active is its code base?"* and *"what is trending
+in the field this month?"*. It harvests six public sources, streams everything through Kafka with schema-checked
+Avro contracts, builds an Apache Iceberg lakehouse with Spark, and serves analytical marts from ClickHouse to
+Grafana: a real-time path in seconds and a batch path orchestrated by Airflow.
 
-## English
+The whole platform (about 20 containers) runs locally with one `docker compose` command, and it was load-tested,
+chaos-tested and verified end to end on a clean stack.
 
-**Sci-Pulse** is a data platform about scientific publications and the software projects behind them in
-high-energy physics (ROOT, Rucio, XRootD). It collects papers (OpenAlex, arXiv, INSPIRE), code data (GitHub, Zenodo,
-GH Archive) and a registry of tracked projects, moves everything through Kafka, stores it in an Iceberg lakehouse
-(bronze → silver) and serves ready-made marts from ClickHouse to Grafana.
+## Highlights
 
-Release **v1.0** (Part 1). The specification is `SciPulse Platform -part1_document.md`, the work plan
-`scipulse_part1_agents_plan.md`; the short report is [`docs/report.md`](docs/report.md) (in Russian).
+- **Streaming and batch in one system.** Live events reach ClickHouse through the Kafka engine within seconds;
+  the batch path (bronze → silver → gold) recomputes the same numbers, and a daily reconciliation job compares the two.
+- **Contracts first.** Seven Avro schemas in Schema Registry; CI rejects any change that breaks compatibility.
+  Every Kafka topic has exactly one writer, and services never call each other directly.
+- **Change data capture.** The Go registry API writes to Postgres; Debezium streams the changes to Kafka and
+  ClickHouse keeps an up-to-date replica of the registry.
+- **Reliable ingestion.** The Go harvester uses Kafka transactions (read-committed consumers), per-source cursors,
+  rate limiting and retries. Invalid records go to a dead-letter queue with reason codes and can be replayed.
+- **Data quality as a gate.** Airflow stops the pipeline when uniqueness, value-range, referential (orphan) or
+  row-count checks fail. Accepting an expected change needs an explicit, audited approval.
+- **Observability.** Prometheus metrics in every service, 5 Grafana dashboards and 10 alert rules whose thresholds
+  come from the benchmark.
+- **Tested under failure.** A Go load generator and five chaos scenarios (Kafka, Kafka Connect, ClickHouse, a Spark
+  job and the harvester stopped or killed mid-run); the ClickHouse outage was repeated 10 times without data loss.
+- **Documented decisions.** 11 architecture decision records (ADRs), a runbook for incidents and a CI pipeline for
+  Go, Python, Spark, contracts and DAGs.
 
-### What is included (Waves 1-3)
+## Architecture
 
-| Area | Result |
+```mermaid
+flowchart LR
+    SRC["OpenAlex · arXiv · INSPIRE<br/>GitHub · Zenodo · GH Archive"]
+
+    REG[registry-go<br/>REST API] --> PG[(Postgres)]
+    PG -- Debezium CDC --> K
+    SRC --> HV[harvester-go]
+    HV -- Avro + Schema Registry --> K{{Kafka}}
+    HV -. invalid records .-> DLQ[[DLQ topics]]
+
+    K -- Kafka engine<br/>real-time path --> CH[(ClickHouse)]
+    K --> SB[Spark<br/>bronze_ingest]
+    SB --> ICE[(Iceberg on MinIO<br/>bronze → silver)]
+    ICE --> SG[Spark<br/>enrich, link, gold]
+    SG -- batch path --> CH
+    CH --> GF[Grafana<br/>dashboards and alerts]
+
+    AF[Airflow] -. orchestrates, DQ gates,<br/>reconciliation .-> SB & SG
+```
+
+| Layer | What happens there |
 | --- | --- |
-| Sources | OpenAlex, arXiv, INSPIRE, GitHub, Zenodo, GH Archive ([`docs/sources.md`](docs/sources.md)); invalid records go to DLQ with reason codes and can be replayed |
-| Registry and CDC | `registry-go` API on Postgres, Debezium → `cdc.registry.*` → ClickHouse replica (`v_*_current`) |
-| Contracts | Seven Avro schemas in `contracts/`, Schema Registry, compatibility checked in CI ([`docs/contracts.md`](docs/contracts.md)) |
-| Lakehouse | Iceberg (JDBC catalog, MinIO): bronze, silver (`MERGE`), gold marts in ClickHouse |
-| Quality | Data-quality gates, reconciliation of the fast and batch paths, Airflow DAGs |
-| Observability | Grafana: 5 dashboards and 10 alerts, Prometheus metrics |
-| Load and chaos | `loadgen-go`, `make bench`, `make chaos` (scenarios C1-C5) |
+| Ingestion | `harvester-go` polls OpenAlex, arXiv, INSPIRE, GitHub, Zenodo and GH Archive hourly dumps, maps them to Avro and produces to `raw.*` topics |
+| Registry | `registry-go` manages tracked projects in Postgres; Debezium publishes the changes to `cdc.registry.*` |
+| Real-time | ClickHouse Kafka-engine tables and materialized views build per-minute activity marts |
+| Lakehouse | Spark writes Iceberg `bronze` (raw events), then `silver` with `MERGE` and cross-source paper deduplication (DOI and arXiv ID) |
+| Enrichment | Spark resolves project slugs and links papers to software with tested rules and confidence scores |
+| Gold | Spark computes research trends and software impact and loads them into ClickHouse |
+| Orchestration | Airflow 3 DAGs run the chain, the data-quality gates, DLQ replay, backfill and Iceberg maintenance |
 
-### Architecture
+<details>
+<summary><b>Code map</b>: the same flow at the level of modules and files</summary>
 
+```mermaid
+flowchart TB
+    subgraph REG["registry-go"]
+        direction LR
+        R1["router.go<br/>middleware.go"] --> R2[handlers.go] --> R3[service.go] --> R4[repository.go]
+    end
+
+    subgraph HV["harvester-go"]
+        MAIN["cmd/harvester/main.go"] --> SCH[scheduler.go] --> RUN[runner.go]
+        RR["registry/reader.go<br/>tracked projects from cdc.registry.*"] --> RUN
+        RUN --> SRC["source/<br/>openalex · arxiv · inspire<br/>github · zenodo · gharchive"]
+        RUN --> PIPE["pipeline/<br/>mapper_* · validator.go"]
+        RUN --> ST["state/postgres.go<br/>cursors and locks"]
+        RUN --> SINK["sink.go<br/>Kafka transactions"]
+        MAIN --> REP["replay/replay.go<br/>replay-dlq: DLQ → raw"]
+    end
+
+    LG["loadgen-go<br/>engine.go · pacer.go"]
+    R4 --> PG[(Postgres)]
+
+    subgraph K["Kafka topics (Avro, Schema Registry)"]
+        direction LR
+        CDC[["cdc.registry.*"]]
+        RAW[["raw.papers.* · raw.code.*"]]
+        DLQ[["dlq.papers · dlq.code"]]
+        SYN[["load.synthetic"]]
+    end
+    PG -- Debezium --> CDC
+    SINK --> RAW
+    SINK -. invalid .-> DLQ
+    LG --> SYN
+
+    subgraph CH["ClickHouse: platform/clickhouse"]
+        Q["02_queues.sql<br/>Kafka-engine tables"] --> V["03_views.sql<br/>materialized views"]
+        V --> LIVE["live_papers_1m · live_code_1m<br/>bench_events · ops_dlq_events"]
+        V --> REPL["registry replica<br/>v_*_current"]
+        GOLD["dm_research_trends<br/>dm_hep_software_impact"]
+        OPS["ops_dq_results · ops_reconciliation<br/>ops_pipeline_runs"]
+    end
+    K --> Q
+
+    subgraph SP["Spark jobs: platform/spark, run by Airflow scipulse_etl"]
+        BI[bronze_ingest.py] --> BRZ[("Iceberg<br/>bronze.raw_events")]
+        BRZ --> B2S["bronze_to_silver.py<br/>avro_router · paper_merge · code_silver"]
+        B2S --> SLV[("Iceberg silver<br/>papers · code · links")]
+        SLV --> EP["enrich_projects.py<br/>project_match · repo_names"]
+        EP --> LE["link_entities.py<br/>link_rules R1–R3"]
+        LE --> DQ["platform/dq/dq_run.py<br/>dq_silver · dq_gold"]
+        DQ --> GT[silver_to_gold_trends.py]
+        DQ --> GI[silver_to_gold_impact.py]
+        BRZ --> REC[reconcile.py]
+    end
+    RAW --> BI
+    REPL --> EP
+    GT & GI --> GOLD
+    DQ & REC --> OPS
+
+    LIVE & GOLD & OPS --> GF["Grafana: platform/grafana<br/>5 dashboards · 10 alerts"]
 ```
-registry-go ──► Postgres ──► Debezium ──► Kafka  cdc.registry.*  ──► ClickHouse replica (v_*_current)
-                                           ▲                          │
-harvester-go (OpenAlex, arXiv, INSPIRE,    │                          │
-  GitHub, Zenodo, GH Archive) ─► Kafka  raw.papers.* / raw.code.*  ──┤
-        invalid records ─► Kafka dlq.papers / dlq.code               │
-loadgen-go ─► Kafka load.synthetic ─► ClickHouse bench_events         │
-                                           │                          ▼
-                              Spark  bronze_ingest ─► Iceberg bronze
-                              Spark  bronze_to_silver ─► silver   (MERGE, sources merged)
-                              Spark  enrich_projects, link_entities ─► project_slugs / links
-                              Spark  silver_to_gold_* ─► ClickHouse marts ─► Grafana
-                              Airflow runs the chain; DQ gates and reconciliation check it
-```
 
-Services never call each other directly, they exchange Avro events through Kafka. Every store has exactly one
-writer. Everything is published on `127.0.0.1` only.
+</details>
 
-### Quick start
+## Tech stack
 
-Requirements: Docker (Docker Desktop on Windows) and about 6 GB of free memory for `core`; the full stack with
-Airflow needs more.
+| Area | Technologies |
+| --- | --- |
+| Services | Go 1.26 (franz-go, pgx, chi), REST, Prometheus client |
+| Streaming | Apache Kafka (KRaft), Confluent Schema Registry, Avro, Debezium, Kafka Connect |
+| Processing | Apache Spark 3.5 (PySpark), Apache Iceberg (JDBC catalog), MinIO (S3) |
+| Serving | ClickHouse 24.8 (Kafka engine, materialized views, settings profiles) |
+| Orchestration and quality | Apache Airflow 3, custom data-quality framework, reconciliation jobs |
+| Observability | Prometheus, Grafana 11 (dashboards, alerting) |
+| Delivery | Docker Compose profiles, Make, GitHub Actions |
+| Testing | Go tests with an in-memory Kafka (kfake), pytest, Spark unit tests, live integration tests, load and chaos tests |
+
+## Results
+
+Measured on a laptop (Windows, Docker Desktop, 12 CPU, 23.5 GB RAM).
+
+| Measurement | Result |
+| --- | --- |
+| Real-time path throughput | 1,000–25,000 events/s without saturation, p95 end-to-end latency up to 0.9 s ([benchmark](docs/benchmarks/bench.md)) |
+| Batch `bronze_to_silver` | 10k / 100k / 630k papers in 74 s / 823 s / 76 min in a 2 GB Spark container |
+| Chaos scenarios C1–C5 | all passed; ClickHouse stop and kill repeated 10 times, no events lost, recovery in 69–79 s ([chaos](docs/benchmarks/chaos.md)) |
+| GH Archive | 23 hourly dumps processed in 45 s with about 15 MB of harvester memory |
+| Tests | 500+ pytest tests (unit, Spark and live integration) plus Go tests in four modules |
+
+## Quick start
+
+Requirements: Docker (Docker Desktop on Windows), about 6 GB of free memory for the core stack (more with Airflow),
+and internet access for the first build.
 
 ```bash
-cp .env.example .env                                   # PowerShell: copy .env.example .env
+git clone https://github.com/Su3r3n/Sci-Pulse.git && cd Sci-Pulse
+cp .env.example .env        # PowerShell: copy .env.example .env
 ```
 
-For the full stack (`full` profile, Airflow) two values in `.env` are **required**: `AIRFLOW_FERNET_KEY` and
-`AIRFLOW_JWT_SECRET`. The generation commands are in the comments of `.env.example`.
-`scripts/check_env.py` checks them, and `make up-full` calls it first.
+The full stack with Airflow needs two secrets in `.env`: `AIRFLOW_FERNET_KEY` and `AIRFLOW_JWT_SECRET`
+(the commands that generate them are in `.env.example`). `scripts/check_env.py` validates them, and `make up-full`
+runs it first.
 
 ```bash
-make up-full          # check_env.py, build spark, then core + full profiles
-make up               # core only: Kafka, Postgres, Debezium, MinIO, ClickHouse, harvester, Grafana, ...
-make seed             # sample projects ROOT, Rucio, XRootD
+make up-full    # validate .env, build the Spark image, start the core and full profiles
+make seed       # register the sample projects ROOT, Rucio and XRootD
+make e2e        # offline harvest from fixtures + the whole Spark chain up to gold
 ```
 
-Without `make` (typical on Windows) run the commands of the Makefile recipes by hand; use `py -3` for Python
-(`py -3 scripts/check_env.py`, or `make ... PYTHON=py` when `make` exists). The core stack:
+`make up` starts only the core stack (Kafka, Postgres, Debezium, MinIO, ClickHouse, harvester, Grafana).
+Without `make`, run the commands from the `Makefile` recipes by hand; on Windows use `py -3` for Python.
 
-```bash
-docker compose --profile core up -d --build --wait
-docker run --rm --network scipulse_scipulse -v "$PWD/reference:/r:ro" \
-  -e SEED_URL=http://registry:8080 -e REGISTRY_API_KEY=scipulse-registry-dev-key-change-me \
-  python:3.12-alpine python /r/seed_registry.py
-```
+| UI | Address |
+| --- | --- |
+| Grafana | <http://127.0.0.1:3000> |
+| Airflow | <http://127.0.0.1:8089> (full profile) |
 
-Grafana: <http://127.0.0.1:3000>. Airflow UI: <http://127.0.0.1:8089> (`full` profile).
+All ports are bound to `127.0.0.1` only. By default the harvester reads offline fixtures; set `HARVESTER_MODE=run`
+in `.env` to harvest the live APIs.
 
 ### Make targets
 
 | Target | What it does |
 | --- | --- |
-| `up` / `up-full` | start `core` / `core` + `full` (`up-full` runs `scripts/check_env.py` and builds `spark` first) |
-| `down` / `nuke` | stop / stop and delete volumes |
-| `topics`, `init-cdc` | create Kafka topics; (re)create the Debezium connector |
+| `up` / `up-full` | start the core stack / core plus Airflow |
+| `down` / `nuke` | stop the stack / stop it and delete all volumes |
 | `seed` | create the sample projects through the registry API |
-| `demo-slice` | Spark chain: `bronze_ingest`, `bronze_to_silver`, `enrich_projects`, `link_entities`, `dq_silver`, `gold_trends`, `gold_impact`, `dq_gold` |
-| `e2e` | offline harvest (`harvester --once --offline`) + `demo-slice` |
-| `test` | `go test` for four modules, then `pytest platform/spark tests` |
-| `bench`, `chaos` | load benchmark and chaos scenarios (local only, `ARGS="..."`) |
+| `demo-slice` | run the Spark chain: ingest, silver, enrichment, linking, DQ, gold |
+| `e2e` | offline harvest plus `demo-slice` |
+| `test` | Go tests for four modules, then pytest |
+| `bench`, `chaos` | load benchmark and chaos scenarios |
 
-### How to verify
+## Testing and CI
 
-1. **CDC.** `docker compose --profile core exec connect curl -s localhost:8083/connectors/registry-postgres/status`
-   shows `RUNNING`; after `make seed`, `SELECT slug, priority FROM scipulse.v_projects_current` lists 3 projects.
-2. **Offline slice.** `make e2e` loads the fixtures from `data/cache` and runs the Spark chain through gold.
-3. **Tests.** `make test`. Live tests (`tests/integration`) need `INTEGRATION=1` and a running stand.
-4. **CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml): Go (`gofmt`, `vet`, `test -race` for four modules),
-   `pytest`, Spark unit tests in the `platform/spark` image, Avro compatibility of `contracts/*.avsc` in Schema Registry,
-   DAG import. The `e2e` job runs only manually (`workflow_dispatch`).
+- `make test` runs the Go tests and pytest. Live integration tests in `tests/integration` need `INTEGRATION=1` and a
+  running stack.
+- [GitHub Actions](.github/workflows/ci.yml): `gofmt`, `go vet` and `go test -race` for four Go modules; pytest;
+  Spark unit tests inside the Spark image; Avro compatibility of `contracts/*.avsc` against Schema Registry; Airflow
+  DAG import. The heavy end-to-end job runs on demand (`workflow_dispatch`).
 
-### Measurements
+## Known limitations
 
-- **Throughput** ([`docs/benchmarks/bench.md`](docs/benchmarks/bench.md)): 1 000-25 000 events/s with no saturation, p95
-  latency up to 0.9 s.
-- **`bronze_to_silver` on a large batch** (same file): 10k / 100k / 630k papers in 74 / 823 / 4 538 s.
-- **Chaos** ([`docs/benchmarks/chaos.md`](docs/benchmarks/chaos.md)): C1-C5 PASS; C3 (ClickHouse stopped) was repeated 10 times, no loss.
-
-### Known limitations
-
-- **MinIO.** The pinned archived image `bitnamilegacy/minio` stays in v1.0; another S3 store is a Part 2 task
+- The Kafka engine in ClickHouse is at-least-once: a stop can lose or duplicate one block. Reconciliation covers
+  the papers mart ([ADR-010](docs/adr/ADR-010-kafka-engine-at-least-once.md)).
+- MinIO uses a pinned archived image; replacing the object store is planned for the next part
   ([ADR-009](docs/adr/ADR-009-object-storage-minio.md)).
-- **Kafka engine is at-least-once.** A block can be lost or duplicated when ClickHouse stops; `live_code_1m` has no
-  reconciliation ([ADR-010](docs/adr/ADR-010-kafka-engine-at-least-once.md)).
-- **Large `bronze_to_silver` batches** (hundreds of thousands of rows) pass but run at the 2 GB memory limit of the Spark container.
-- **GH Archive** is currently about 3.5 MB per hour file.
-- **Link rule R2:** precision is n/a, no labeled pairs ([`docs/benchmarks/links-precision.md`](docs/benchmarks/links-precision.md)).
-- **OpenAlex, free plan.** Incremental cursor by publication date; `OPENALEX_SORT=updated_date` needs a paid plan
+- Very large `bronze_to_silver` batches (hundreds of thousands of rows) finish, but run close to the 2 GB memory limit.
+- The OpenAlex free plan allows only a publication-date cursor
   ([ADR-006](docs/adr/ADR-006-openalex-incremental-cursor.md)).
-- **Harvester daemon** reads fixtures only by default; live harvesting needs `HARVESTER_MODE=run` in `.env`. Live responses are
-  cached in `data/cache/live`; the fixtures are the `0*_*` files.
-- **Windows.** `.gitattributes` pins LF line endings (CRLF breaks bash scripts mounted into containers). If files were cloned
-  with CRLF: `git config core.autocrlf false`, then `git rm -rf --cached . && git reset --hard`
-  (**warning:** `reset --hard` discards uncommitted changes to tracked files; `.env` is not affected).
-- The first build downloads dependencies (Spark image, Go modules), so it needs internet access.
+- On Windows, keep LF line endings (`.gitattributes` enforces them); CRLF breaks the shell scripts mounted into
+  containers.
 
-### Documentation
+## Documentation
+
+The detailed documentation is written in Russian.
 
 | Document | Content |
 | --- | --- |
-| [`docs/contracts.md`](docs/contracts.md) | Avro contracts: topics, keys, subjects, fields, evolution rules |
-| [`docs/runbook.md`](docs/runbook.md) | DQ failure, DLQ replay, reconciliation, backfill, GH Archive, chaos |
+| [`docs/adr/`](docs/adr) | Architecture decision records ADR-001 … ADR-010, ADR-110 |
+| [`docs/contracts.md`](docs/contracts.md) | Avro contracts: topics, keys, fields and evolution rules |
 | [`docs/sources.md`](docs/sources.md) | Harvester sources and their settings |
-| [`docs/adr/`](docs/adr) | Architecture decisions ADR-001 … ADR-010, ADR-110 |
-| [`docs/benchmarks/`](docs/benchmarks) | Benchmark, chaos, link precision, methodology |
-| [`docs/report.md`](docs/report.md) | Report on Part 1 and a one-minute demo script |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | Handoff notes: state, open items, environment traps |
+| [`docs/runbook.md`](docs/runbook.md) | Incidents: DQ failure, DLQ replay, reconciliation, backfill, chaos |
+| [`docs/benchmarks/`](docs/benchmarks) | Benchmark, chaos results, link precision, methodology |
+| [`docs/report.md`](docs/report.md) | Project report and demo script |
 
-### Repository layout
-
-```
-contracts/                Avro schemas
-services/common-go/       shared Go library (kafka, avro, config, obs)
-services/registry-go/     project registry API
-services/harvester-go/    harvester (six sources, DLQ replay)
-services/loadgen-go/      load generator
-platform/                 infrastructure: kafka, postgres, minio, clickhouse, spark, airflow, dq, debezium, prometheus, grafana
-reference/                seed data and topic map
-scripts/                  bench, chaos, env check, CI contract check
-data/cache/               offline fixtures and live cache
-docs/                     documentation (see above)
-tests/                    cross-service tests
-```
-
----
-
-<a id="русский"></a>
-
-## Русский
-
-**Sci-Pulse** — платформа данных о научных публикациях и программных проектах, которые за ними стоят, в физике высоких
-энергий (ROOT, Rucio, XRootD). Она собирает статьи (OpenAlex, arXiv, INSPIRE), данные о коде (GitHub, Zenodo, GH Archive)
-и реестр отслеживаемых проектов, пропускает всё через Kafka, хранит в озере Iceberg (bronze → silver) и отдаёт готовые
-витрины из ClickHouse в Grafana.
-
-Релиз **v1.0** (Часть 1). ТЗ: `SciPulse Platform -part1_document.md`, план работ: `scipulse_part1_agents_plan.md`,
-краткий отчёт: [`docs/report.md`](docs/report.md).
-
-### Что входит (Волны 1-3)
-
-| Область | Результат |
-| --- | --- |
-| Источники | OpenAlex, arXiv, INSPIRE, GitHub, Zenodo, GH Archive ([`docs/sources.md`](docs/sources.md)); невалидные записи уходят в DLQ с кодами причин и повторяются replay |
-| Реестр и CDC | API `registry-go` на Postgres, Debezium → `cdc.registry.*` → реплика в ClickHouse (`v_*_current`) |
-| Контракты | Семь Avro-схем в `contracts/`, Schema Registry, совместимость проверяется в CI ([`docs/contracts.md`](docs/contracts.md)) |
-| Озеро | Iceberg (JDBC-каталог, MinIO): bronze, silver (`MERGE`), gold-витрины в ClickHouse |
-| Качество | Гейты DQ, сверка быстрого и пакетного путей, DAG Airflow |
-| Наблюдаемость | Grafana: 5 дашбордов и 10 алертов, метрики Prometheus |
-| Нагрузка и chaos | `loadgen-go`, `make bench`, `make chaos` (сценарии C1-C5) |
-
-### Архитектура
+## Repository layout
 
 ```
-registry-go ──► Postgres ──► Debezium ──► Kafka  cdc.registry.*  ──► реплика в ClickHouse (v_*_current)
-                                           ▲                          │
-harvester-go (OpenAlex, arXiv, INSPIRE,    │                          │
-  GitHub, Zenodo, GH Archive) ─► Kafka  raw.papers.* / raw.code.*  ──┤
-        невалидные записи ─► Kafka dlq.papers / dlq.code             │
-loadgen-go ─► Kafka load.synthetic ─► ClickHouse bench_events         │
-                                           │                          ▼
-                              Spark  bronze_ingest ─► Iceberg bronze
-                              Spark  bronze_to_silver ─► silver   (MERGE, источники склеиваются)
-                              Spark  enrich_projects, link_entities ─► project_slugs / связи
-                              Spark  silver_to_gold_* ─► витрины ClickHouse ─► Grafana
-                              Airflow гоняет цепочку; гейты DQ и сверка её проверяют
+contracts/                Avro schemas (the source of truth for every topic)
+services/common-go/       shared Go library: Kafka, Avro, config, observability
+services/registry-go/     project registry REST API
+services/harvester-go/    harvester for six sources, DLQ replay
+services/loadgen-go/      load generator for benchmarks
+platform/                 Kafka, Postgres, MinIO, ClickHouse, Spark jobs, Airflow DAGs, DQ, Debezium, Prometheus, Grafana
+scripts/                  benchmark, chaos, environment check, CI contract check
+data/cache/               offline fixtures
+docs/                     documentation
+tests/                    cross-service and integration tests
 ```
 
-Сервисы не вызывают друг друга напрямую, а обмениваются Avro-событиями через Kafka. У каждого хранилища ровно один писатель.
-Все порты открыты только на `127.0.0.1`.
+## License
 
-### Быстрый старт
-
-Нужен Docker (Docker Desktop на Windows) и около 6 ГБ свободной памяти для `core`; полному стеку с Airflow нужно больше.
-
-```bash
-cp .env.example .env                                   # PowerShell: copy .env.example .env
-```
-
-Для полного стека (профиль `full`, Airflow) в `.env` **обязательны** два значения: `AIRFLOW_FERNET_KEY` и
-`AIRFLOW_JWT_SECRET`. Команды генерации лежат в комментариях `.env.example`. `scripts/check_env.py` их проверяет,
-`make up-full` вызывает его первым.
-
-```bash
-make up-full          # check_env.py, сборка spark, затем профили core + full
-make up               # только core: Kafka, Postgres, Debezium, MinIO, ClickHouse, harvester, Grafana, ...
-make seed             # проекты-образцы ROOT, Rucio, XRootD
-```
-
-Без `make` (типично для Windows) команды из рецептов Makefile выполняются вручную; Python запускается через `py -3`
-(`py -3 scripts/check_env.py`, а при наличии `make` — `make ... PYTHON=py`). Ядро:
-
-```bash
-docker compose --profile core up -d --build --wait
-docker run --rm --network scipulse_scipulse -v "$PWD/reference:/r:ro" \
-  -e SEED_URL=http://registry:8080 -e REGISTRY_API_KEY=scipulse-registry-dev-key-change-me \
-  python:3.12-alpine python /r/seed_registry.py
-```
-
-Grafana: <http://127.0.0.1:3000>. Интерфейс Airflow: <http://127.0.0.1:8089> (профиль `full`).
-
-### Цели Make
-
-| Цель | Что делает |
-| --- | --- |
-| `up` / `up-full` | запуск `core` / `core` + `full` (`up-full` сначала запускает `scripts/check_env.py` и собирает `spark`) |
-| `down` / `nuke` | остановка / остановка с удалением томов |
-| `topics`, `init-cdc` | создать топики Kafka; (пере)создать коннектор Debezium |
-| `seed` | создать проекты-образцы через API реестра |
-| `demo-slice` | цепочка Spark: `bronze_ingest`, `bronze_to_silver`, `enrich_projects`, `link_entities`, `dq_silver`, `gold_trends`, `gold_impact`, `dq_gold` |
-| `e2e` | офлайн-сбор (`harvester --once --offline`) + `demo-slice` |
-| `test` | `go test` по четырём модулям, затем `pytest platform/spark tests` |
-| `bench`, `chaos` | нагрузочный замер и chaos-сценарии (только локально, `ARGS="..."`) |
-
-### Как проверить
-
-1. **CDC.** `docker compose --profile core exec connect curl -s localhost:8083/connectors/registry-postgres/status` показывает
-   `RUNNING`; после `make seed` запрос `SELECT slug, priority FROM scipulse.v_projects_current` выводит 3 проекта.
-2. **Офлайн-срез.** `make e2e` грузит фикстуры из `data/cache` и проводит цепочку Spark до gold.
-3. **Тесты.** `make test`. Живые тесты (`tests/integration`) требуют `INTEGRATION=1` и поднятый стенд.
-4. **CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml): Go (`gofmt`, `vet`, `test -race` для четырёх модулей),
-   `pytest`, юнит-тесты Spark в образе `platform/spark`, совместимость Avro `contracts/*.avsc` в Schema Registry,
-   импорт DAG. Job `e2e` запускается только вручную (`workflow_dispatch`).
-
-### Результаты замеров
-
-- **Пропускная способность** ([`docs/benchmarks/bench.md`](docs/benchmarks/bench.md)): 1 000-25 000 соб/с без насыщения,
-  p95 задержки до 0,9 с.
-- **`bronze_to_silver` на большом батче** (тот же файл): 10k / 100k / 630k статей за 74 / 823 / 4 538 с.
-- **Chaos** ([`docs/benchmarks/chaos.md`](docs/benchmarks/chaos.md)): C1-C5 PASS; C3 (остановка ClickHouse) повторён 10 раз, потерь нет.
-
-### Известные ограничения
-
-- **MinIO.** В v1.0 остаётся закреплённый архивный образ `bitnamilegacy/minio`; другое S3-хранилище — задача Части 2
-  ([ADR-009](docs/adr/ADR-009-object-storage-minio.md)).
-- **Kafka engine даёт at-least-once.** При остановке ClickHouse блок может потеряться или задвоиться; у `live_code_1m` нет
-  сверки ([ADR-010](docs/adr/ADR-010-kafka-engine-at-least-once.md)).
-- **Большие батчи `bronze_to_silver`** (сотни тысяч строк) проходят, но работают на пределе памяти 2 ГБ контейнера Spark.
-- **GH Archive** сейчас весит около 3,5 МБ на часовой файл.
-- **Правило связей R2:** precision n/a, размеченных пар нет ([`docs/benchmarks/links-precision.md`](docs/benchmarks/links-precision.md)).
-- **OpenAlex, бесплатный план.** Курсор по дате публикации; `OPENALEX_SORT=updated_date` требует платного плана
-  ([ADR-006](docs/adr/ADR-006-openalex-incremental-cursor.md)).
-- **Демон harvester** по умолчанию читает только фикстуры; живой сбор включается `HARVESTER_MODE=run` в `.env`. Живые ответы
-  кэшируются в `data/cache/live`; фикстуры — файлы `0*_*`.
-- **Windows.** `.gitattributes` фиксирует окончания строк LF (CRLF ломает bash-скрипты, монтируемые в контейнеры). Если файлы
-  скачаны с CRLF: `git config core.autocrlf false`, затем `git rm -rf --cached . && git reset --hard`
-  (**внимание:** `reset --hard` стирает несохранённые правки отслеживаемых файлов; `.env` не затрагивается).
-- Первой сборке нужен интернет: скачиваются зависимости (образ Spark, модули Go).
-
-### Документация
-
-| Документ | Содержание |
-| --- | --- |
-| [`docs/contracts.md`](docs/contracts.md) | Avro-контракты: топики, ключи, subject-ы, поля, правила эволюции |
-| [`docs/runbook.md`](docs/runbook.md) | Провал DQ, replay DLQ, сверка, бэкфилл, GH Archive, chaos |
-| [`docs/sources.md`](docs/sources.md) | Источники harvester и их настройки |
-| [`docs/adr/`](docs/adr) | Архитектурные решения ADR-001 … ADR-010, ADR-110 |
-| [`docs/benchmarks/`](docs/benchmarks) | Бенчмарк, chaos, точность связей, методика |
-| [`docs/report.md`](docs/report.md) | Отчёт о Части 1 и сценарий видео на минуту |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | Передача дел: состояние, открытые пункты, ловушки среды |
-
-### Структура репозитория
-
-```
-contracts/                Avro-схемы
-services/common-go/       общая Go-библиотека (kafka, avro, config, obs)
-services/registry-go/     API реестра проектов
-services/harvester-go/    сборщик (шесть источников, replay DLQ)
-services/loadgen-go/      генератор нагрузки
-platform/                 инфраструктура: kafka, postgres, minio, clickhouse, spark, airflow, dq, debezium, prometheus, grafana
-reference/                сид-данные и карта тем
-scripts/                  bench, chaos, проверка env, проверка контрактов в CI
-data/cache/               офлайн-фикстуры и живой кэш
-docs/                     документация (см. выше)
-tests/                    межсервисные тесты
-```
+[Apache License 2.0](LICENSE)
