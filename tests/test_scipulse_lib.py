@@ -287,3 +287,22 @@ def test_check_sources_offline_does_not_probe_apis(cs_mod, online, monkeypatch):
     got = cs_mod.check_sources(list(CANDIDATES), probe, _Flag(True), _Flag(True))
     assert calls == []
     assert got == CANDIDATES
+
+
+def test_check_sources_skipped_rows_are_not_duplicated_on_retry(cs_mod, online, monkeypatch):
+    """P2-I1: повтор задачи в том же запуске не пишет check_sources:<src> со статусом skipped второй раз."""
+    stored: set[str] = set()
+
+    def lookup(run_id, dag_id, prefix):
+        return {t for t in stored if t.startswith(prefix)}
+
+    def write(rows):
+        online.extend(rows)
+        stored.update(r["task_id"] for r in rows)
+
+    monkeypatch.setattr(cs_mod, "existing_task_ids", lookup)
+    monkeypatch.setattr(cs_mod, "insert_rows", write)
+    probe, _ = _probe({"arxiv"})
+    for _ in range(2):
+        assert cs_mod.check_sources(list(CANDIDATES), probe, _Flag(True), _Flag(True), run_id="r1") == ["openalex", "inspire"]
+    assert [r["task_id"] for r in online] == ["check_sources:arxiv"]

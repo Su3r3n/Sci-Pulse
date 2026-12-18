@@ -56,6 +56,11 @@ func NewReader(brokers []string, store *Store, decode Decoder, logger *slog.Logg
 		kgo.ClientID(ClientID),
 		kgo.ConsumeTopics(TopicProjects, TopicRepos),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		// A transaction marker occupies an offset below the high watermark but is not data. With it
+		// delivered, the position reaches the end offset and CatchUp does not wait for the limit.
+		kgo.KeepControlRecords(),
+		// Records of aborted transactions must not reach the snapshot.
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("registry: create kafka client: %w", err)
@@ -325,6 +330,7 @@ func (r *Reader) partitionList(ctx context.Context) ([]topicPartition, error) {
 func (r *Reader) listOffsets(ctx context.Context, parts []topicPartition, ts int64) (map[string]int64, error) {
 	req := kmsg.NewPtrListOffsetsRequest()
 	req.ReplicaID = -1
+	req.IsolationLevel = 1 // read committed: the end offset is the last stable offset, not an open transaction's tail
 	topicIdx := make(map[string]int)
 	for _, p := range parts {
 		i, ok := topicIdx[p.topic]
@@ -365,7 +371,7 @@ func (r *Reader) listOffsets(ctx context.Context, parts []topicPartition, ts int
 }
 
 type partitionPos struct {
-	next int64 // offset after the last applied record
+	next int64 // offset after the last received record, control records included
 }
 
 func partitionKey(topic string, partition int32) string {
@@ -390,6 +396,9 @@ func (r *Reader) consume(ctx context.Context, fetches kgo.Fetches, track map[str
 			if rec.Offset+1 > pos.next {
 				pos.next = rec.Offset + 1
 			}
+		}
+		if rec.Attrs.IsControl() {
+			return // a transaction marker only moves the position; it carries no registry change
 		}
 		if err := r.store.Apply(ctx, rec.Topic, rec.Key, rec.Value, r.decode); err != nil {
 			// One bad message must not stop the snapshot: the next change for the same id repairs it.

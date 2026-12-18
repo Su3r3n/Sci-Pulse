@@ -88,7 +88,9 @@ groups:
             datasourceUid: prometheus
             model:
               refId: A
-              expr: "sum by (consumergroup)(kafka_consumergroup_lag{consumergroup=~\"ch_.*\"})"
+              # S5 (R-9): the benchmark group ch_synthetic is excluded (13-22k lag at 25k events/s is normal there);
+              # clamp_min: kafka-exporter reports -1 for a partition without a committed offset.
+              expr: "sum by (consumergroup)(clamp_min(kafka_consumergroup_lag{consumergroup=~\"ch_.*\",consumergroup!=\"ch_synthetic\"}, 0))"
               instant: true
               range: false
           - refId: B

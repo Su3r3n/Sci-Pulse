@@ -22,10 +22,17 @@ def _first_non_null(column: str, order_by: str = "updated_at"):
 def resolve_paper_keys(norm: DataFrame) -> DataFrame:
     """Records that share an arXiv id are one paper: an arXiv-only record (no DOI) inherits the DOI of an
     OpenAlex record with the same arXiv id, so both get the same paper_key instead of two silver rows."""
-    doi_via_arxiv = F.when(
-        F.col("arxiv_clean").isNotNull(), F.max("doi_clean").over(Window.partitionBy("arxiv_clean"))
+    # S6-B: not a window over arxiv_clean. Records without an arXiv id share the NULL window partition, so one task
+    # buffered the whole batch (OOM at 100k rows with 2g driver). Aggregate over non-null ids and join instead.
+    by_arxiv = (
+        norm.filter(F.col("arxiv_clean").isNotNull() & F.col("doi_clean").isNotNull())
+        .groupBy(F.col("arxiv_clean").alias("_arx"))
+        .agg(F.max("doi_clean").alias("_doi_via_arxiv"))
     )
-    return norm.withColumn("doi_clean", F.coalesce(F.col("doi_clean"), doi_via_arxiv)).withColumn(
+    norm = norm.join(by_arxiv, F.col("arxiv_clean") == F.col("_arx"), "left").drop("_arx")
+    return norm.withColumn(
+        "doi_clean", F.coalesce(F.col("doi_clean"), F.col("_doi_via_arxiv"))
+    ).drop("_doi_via_arxiv").withColumn(
         "paper_key",
         F.coalesce(
             F.col("doi_clean"),

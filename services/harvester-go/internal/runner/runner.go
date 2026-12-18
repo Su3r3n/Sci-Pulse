@@ -17,7 +17,11 @@ import (
 )
 
 const (
-	defaultBatchSize      = 100
+	defaultBatchSize = 100
+	// defaultBatchMaxBytes bounds a batch by raw body size as well: one INSPIRE hit with a collaboration
+	// author list is about 1 MB, so 100 of them held in memory OOM-killed the 128 MB harvester (S5 chaos C5).
+	defaultBatchMaxBytes  = 8 << 20
+	defaultBatchMaxWait   = time.Second
 	defaultDrainTimeout   = 15 * time.Second
 	defaultPollInterval   = 1 * time.Minute
 	defaultReloadInterval = 30 * time.Second
@@ -29,7 +33,12 @@ var ErrLockTimeout = errors.New("source lock not acquired")
 
 // Config controls Runner execution and graceful drain behavior.
 type Config struct {
-	BatchSize    int
+	BatchSize int
+	// BatchMaxBytes produces the batch early once its raw bodies reach this size (default 8 MiB).
+	BatchMaxBytes int
+	// BatchMaxWait produces an incomplete batch once its first record has waited this long (default 1s),
+	// so a slow source (a paced replay) does not hold acknowledged-looking records in memory.
+	BatchMaxWait time.Duration
 	DrainTimeout time.Duration
 	PollInterval time.Duration
 	Now          func() time.Time
@@ -78,6 +87,12 @@ func New(
 ) *Runner {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = defaultBatchSize
+	}
+	if cfg.BatchMaxBytes <= 0 {
+		cfg.BatchMaxBytes = defaultBatchMaxBytes
+	}
+	if cfg.BatchMaxWait <= 0 {
+		cfg.BatchMaxWait = defaultBatchMaxWait
 	}
 	if cfg.DrainTimeout <= 0 {
 		cfg.DrainTimeout = defaultDrainTimeout
@@ -312,6 +327,9 @@ func (r *Runner) jobsFor(name string) []source.Job {
 func (r *Runner) expandedJobs(src source.Source) []source.Job {
 	jobs := r.jobsFor(src.Name())
 	if len(jobs) == 0 {
+		if req, ok := src.(source.JobRequirer); ok && req.RequiresJobs() {
+			return nil // no project selects anything: do not run a general job, nor report a success for it
+		}
 		jobs = []source.Job{{}}
 	}
 	if splitter, ok := src.(source.JobSplitter); ok {
@@ -374,16 +392,22 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 	}()
 
 	var (
-		batch    []sink.BatchItem
-		batchMax string      // highest cursor among records of the pending batch
-		acked    = job.Since // highest cursor such that all records up to it are acknowledged
+		batch      []sink.BatchItem
+		batchBytes int         // raw body bytes of the pending batch
+		batchMax   string      // highest cursor among records of the pending batch
+		acked      = job.Since // highest cursor such that all records up to it are acknowledged
 	)
+
+	waitTimer := time.NewTimer(time.Hour)
+	waitTimer.Stop() // armed when a batch gets its first record (Go 1.23+ timers: no stale ticks after Stop)
+	defer waitTimer.Stop()
 
 	// ackBatch produces the pending batch, waits for Kafka acknowledgement and moves acked forward.
 	ackBatch := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
+		waitTimer.Stop()
 		// Detach from cancellation so already-fetched records are produced and committed on SIGTERM.
 		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.DrainTimeout)
 		defer cancel()
@@ -400,7 +424,9 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		if batchMax > acked {
 			acked = batchMax
 		}
+		clear(batch) // drop references to the bodies before reusing the backing array
 		batch = batch[:0]
+		batchBytes = 0
 		batchMax = ""
 		if ordered {
 			return r.commitCursor(drainCtx, src.Name(), scope, acked)
@@ -408,8 +434,24 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 		return nil
 	}
 
+	// A batch also goes out when its first record has waited BatchMaxWait: a source that delivers slowly
+	// (a paced replay) must not keep records unproduced until the batch fills.
 	var fetchErr error
-	for rec := range ch {
+fetchLoop:
+	for {
+		var rec source.RawRecord
+		select {
+		case got, open := <-ch:
+			if !open {
+				break fetchLoop
+			}
+			rec = got
+		case <-waitTimer.C:
+			if err := ackBatch(); err != nil {
+				return err
+			}
+			continue
+		}
 		if rec.Err != nil {
 			fetchErr = rec.Err
 			break
@@ -432,8 +474,12 @@ func (r *Runner) runJob(ctx context.Context, src source.Source, job source.Job) 
 			Result:  res,
 			RawBody: rec.Body,
 		})
+		batchBytes += len(rec.Body)
+		if len(batch) == 1 {
+			waitTimer.Reset(r.cfg.BatchMaxWait)
+		}
 
-		if len(batch) >= r.cfg.BatchSize {
+		if len(batch) >= r.cfg.BatchSize || batchBytes >= r.cfg.BatchMaxBytes {
 			if err := ackBatch(); err != nil {
 				return err
 			}

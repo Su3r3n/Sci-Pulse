@@ -39,6 +39,7 @@ const (
 	RecordRepoSnapshot = "org.scipulse.v1.RepoSnapshot"
 	RecordRelease      = "org.scipulse.v1.Release"
 	RecordSoftware     = "org.scipulse.v1.SoftwareRecord"
+	RecordCodeEvent    = "org.scipulse.v1.CodeEvent"
 )
 
 // RawTopicFor returns the raw topic of a source: raw.code.* for code sources, raw.papers.<source> otherwise.
@@ -159,4 +160,15 @@ func (p Paper) RecordKey() string {
 		return *p.DOI
 	}
 	return p.Source + ":" + p.SourceID
+}
+
+// CodeEvent matches contracts/code_event.v1.avsc (org.scipulse.v1.CodeEvent). Type is the enum symbol.
+type CodeEvent struct {
+	EventID      string    `avro:"event_id"`
+	Type         string    `avro:"type"`
+	RepoFullName string    `avro:"repo_full_name"`
+	ActorLogin   *string   `avro:"actor_login"`
+	CreatedAt    time.Time `avro:"created_at"`
+	ReplayedAt   time.Time `avro:"replayed_at"`
+	SourceHour   string    `avro:"source_hour"`
 }

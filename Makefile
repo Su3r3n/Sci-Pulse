@@ -1,7 +1,11 @@
-.PHONY: up up-full down nuke topics seed init-cdc demo-slice test e2e
+.PHONY: up up-full down nuke topics seed init-cdc demo-slice test e2e bench chaos
 
 COMPOSE := docker compose
-PYTHON  ?= python3
+# Интерпретатор: явный PYTHON= (командная строка или окружение) главнее; иначе python3, если он реально запускается
+# (на Windows это часто заглушка Microsoft Store), иначе `py -3`.
+ifeq ($(origin PYTHON),undefined)
+PYTHON := $(shell python3 -c "" >/dev/null 2>&1 && echo python3 || echo py -3)
+endif
 
 # .env читает сам docker compose (подстановка переменных в docker-compose.yml). Make не экспортирует
 # весь файл в окружение рецептов (R7); точечно берём только то, что нужно seed.
@@ -15,6 +19,7 @@ up:
 
 # P2c: образ airflow копирует /opt/spark из scipulse/spark, поэтому spark собирается первым.
 up-full:
+	$(PYTHON) scripts/check_env.py
 	$(COMPOSE) --profile core --profile spark build spark
 	$(COMPOSE) --profile core --profile full up -d --build --wait
 
@@ -60,3 +65,10 @@ test:
 e2e:
 	$(COMPOSE) --profile core run --rm harvester --once --offline
 	$(MAKE) demo-slice
+
+# S5: нагрузка и chaos (локально, не в CI). Аргументы: make bench ARGS="--steps 1000,2500"
+bench:
+	$(PYTHON) scripts/bench.py $(ARGS)
+
+chaos:
+	$(PYTHON) scripts/chaos.py $(ARGS)

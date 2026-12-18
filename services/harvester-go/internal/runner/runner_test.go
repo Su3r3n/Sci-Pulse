@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -513,5 +514,61 @@ func TestFailedPassKeepsLastError(t *testing.T) {
 	cur, ok, _ := st.GetCursor(ctx, "openalex", "default")
 	if !ok || cur.LastError == nil {
 		t.Fatalf("failed pass must record last_error: ok=%v cur=%+v", ok, cur)
+	}
+}
+
+// A batch is produced early once its raw bodies reach BatchMaxBytes, so a few large records
+// (INSPIRE hits with collaboration author lists, ~1 MB each) never pile up to BatchSize in memory.
+func TestBatchIsBoundedByRawBytes(t *testing.T) {
+	recs := cursorRecords("W", 5)
+	for i := range recs {
+		recs[i].Body = append(recs[i].Body, make([]byte, 400)...) // ~500 bytes each
+	}
+	sk := &mockSink{}
+	src := &stubSource{name: "openalex", ordered: true, records: recs}
+	r := New([]source.Source{src}, nil, state.NewMemoryStore(), sk, metrics.New(prometheus.NewRegistry()), nil,
+		Config{BatchSize: 100, BatchMaxBytes: 1000})
+	if err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	var sizes []int
+	for _, b := range sk.batches {
+		sizes = append(sizes, len(b))
+	}
+	if want := []int{2, 2, 1}; !reflect.DeepEqual(sizes, want) {
+		t.Fatalf("batch sizes %v, want %v (two ~500-byte bodies reach 1000 bytes)", sizes, want)
+	}
+}
+
+// A slow source (paced replay): the first record must reach the sink after BatchMaxWait, not after
+// the batch fills or the source ends.
+func TestIncompleteBatchIsProducedAfterBatchMaxWait(t *testing.T) {
+	release := make(chan struct{})
+	sk := &mockSink{}
+	src := &stubSource{name: "openalex", ordered: true, onFetch: func(ctx context.Context, out chan<- source.RawRecord) {
+		out <- cursorRecords("W", 1)[0]
+		select { // the source stays silent until the test saw the batch
+		case <-release:
+		case <-ctx.Done():
+		}
+	}}
+	r := New([]source.Source{src}, nil, state.NewMemoryStore(), sk, metrics.New(prometheus.NewRegistry()), nil,
+		Config{BatchSize: 100, BatchMaxWait: 50 * time.Millisecond})
+	done := make(chan error, 1)
+	go func() { done <- r.RunOnce(context.Background()) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for sk.totalItems() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("record was not produced while the source was silent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if got := sk.totalItems(); got != 1 {
+		t.Fatalf("items = %d, want 1", got)
 	}
 }

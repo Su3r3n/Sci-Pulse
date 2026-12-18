@@ -1,0 +1,180 @@
+# CI SciPulse (ТЗ §11.1). Секретов не требует: пароли в .env.example - dev-значения.
+name: ci
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+# Docker Hub: у раннеров GitHub в docker config бывают неверные учётные данные (401, затем 429 «too many failed login attempts»); пустой конфиг = анонимное скачивание.
+env:
+  DOCKER_CONFIG: /tmp/scipulse-docker-anon
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: go (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - services/common-go
+          - services/harvester-go
+          - services/loadgen-go
+          - services/registry-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            services/*/go.sum
+      - name: gofmt
+        working-directory: ${{ matrix.module }}
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "gofmt: неотформатированные файлы:"; echo "$out"; exit 1; fi
+      - name: go vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+      - name: go test -race
+        working-directory: ${{ matrix.module }}
+        run: go test -race -count=1 ./...
+
+  python:
+    name: python (pytest tests/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Нужен для проб harvester-go (tests/test_harvester_code_probes.py, test_harvester_contract_probes.py):
+      # они запускают `go test -race` с -overlay; на Linux с cgo (gcc есть в ubuntu-latest) проходят.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            services/*/go.sum
+      - name: Зависимости
+        run: python -m pip install pytest pyyaml jinja2
+      # Те же пропуски, что локально: интеграционные тесты (INTEGRATION=1 не задан), Spark (нет pyspark),
+      # импорт DAG (нет airflow; он идёт в job dags), grafana-SQL (нет chdb).
+      - name: pytest tests/
+        run: python -m pytest -q tests -p no:cacheprovider
+
+  spark:
+    name: spark (юнит-тесты в образе platform/spark)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Образ даёт Java, pyspark (/opt/spark/python) и jar Iceberg/Avro ровно тех версий, что на стенде;
+      # без него пришлось бы подбирать pyspark + jar-ы отдельно.
+      - name: Сборка образа spark
+        run: |
+          cp .env.example .env
+          for i in 1 2 3 4 5; do docker compose --profile core --profile spark build spark && break; [ "$i" = 5 ] && exit 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done
+      - name: pytest platform/spark tests/spark
+        run: |
+          docker run --rm -u 0 -v "$PWD:/repo" -w /repo \
+            -e PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint bash scipulse/spark:3.5.3 \
+            -c 'pip install --no-cache-dir -q pytest && python3 -m pytest -q platform/spark tests/spark -p no:cacheprovider'
+
+  contracts:
+    name: contracts (совместимость схем в Schema Registry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Kafka и Schema Registry
+        run: |
+          cp .env.example .env
+          for i in 1 2 3 4 5; do docker compose --profile core pull kafka schema-registry && break; [ "$i" = 5 ] && exit 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done
+          docker compose --profile core up -d --wait kafka schema-registry
+      - name: Совместимость contracts/*.avsc с базой сравнения
+        env:
+          # pull_request: целевая ветка; push: merge-base с origin/main, затем предыдущий коммит; иначе origin/main.
+          PR_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+          PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          MB="$(git merge-base origin/main HEAD || true)"
+          if [ "$MB" = "$(git rev-parse HEAD)" ]; then MB=""; fi   # push в сам main: сравнивать с собой нечего
+          python3 scripts/ci_contracts_compat.py --sr-url http://127.0.0.1:8081 \
+            --base-ref "$PR_BASE" --base-ref "$MB" --base-ref "$PUSH_BEFORE" --fallback-ref origin/main
+      - name: Логи при сбое
+        if: failure()
+        run: docker compose --profile core logs --no-color --tail=80 schema-registry kafka
+      - name: Остановка
+        if: always()
+        run: docker compose --profile core down -v --remove-orphans
+
+  dags:
+    name: dags (импорт DAG в Airflow 3.0.6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # Версия и constraints - как в tests/test_dags.py и в образе platform/airflow (apache/airflow:3.0.6-python3.11).
+      - name: Airflow
+        run: |
+          python -m pip install pytest pyyaml \
+            "apache-airflow==3.0.6" apache-airflow-providers-standard \
+            -c https://raw.githubusercontent.com/apache/airflow/constraints-3.0.6/constraints-3.11.txt
+      - name: Тесты DAG
+        env:
+          AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/platform/airflow/dags
+          PYTHONPATH: ${{ github.workspace }}/platform/airflow/dags
+        run: python -m pytest -q tests/test_dags.py tests/test_dag_window_templates.py -p no:cacheprovider
+
+  e2e:
+    name: e2e (вручную, урезанный compose)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Окружение
+        run: |
+          cp .env.example .env
+      # ТЗ §11.1: Kafka, SR, Postgres, Debezium, MinIO, ClickHouse, Spark; без Grafana, Prometheus, Airflow.
+      - name: Сборка spark и подъём сервисов
+        run: |
+          docker compose --profile core --profile spark build spark
+          docker compose --profile core up -d --wait postgres kafka schema-registry registry connect minio clickhouse
+      - name: make e2e
+        run: make e2e
+      - name: Изоляция синтетики (статика и system.tables, NFR-8)
+        run: python3 scripts/bench.py --isolation-only
+      - name: Изоляция синтетики (SQL, 0 synthetic в gold)
+        run: |
+          q() { curl -sf --data-binary "$1" "http://127.0.0.1:8123/?database=scipulse"; }
+          cols="$(q "SELECT count() FROM system.columns WHERE database='scipulse' AND startsWith(table,'dm_') AND name='synthetic'")"
+          t1="$(q "SELECT count() FROM dm_research_trends WHERE positionCaseInsensitive(toString(tuple(*)),'synthetic')>0")"
+          t2="$(q "SELECT count() FROM dm_hep_software_impact WHERE positionCaseInsensitive(toString(tuple(*)),'synthetic')>0")"
+          echo "synthetic columns in dm_*: $cols; rows dm_research_trends: $t1; rows dm_hep_software_impact: $t2"
+          [ "$cols" = "0" ] && [ "$t1" = "0" ] && [ "$t2" = "0" ]
+      - name: Логи при сбое
+        if: failure()
+        run: docker compose --profile core --profile spark logs --no-color --tail=60
+      - name: Остановка
+        if: always()
+        run: docker compose --profile core --profile spark down -v --remove-orphans

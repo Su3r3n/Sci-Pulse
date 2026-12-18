@@ -48,7 +48,7 @@ def _finish(df: DataFrame, rule: str) -> DataFrame:
 
 
 def _word_pattern(t: Column) -> Column:
-    return F.concat(F.lit(r"(?<![\w-])"), F.regexp_replace(t, _REGEX_SPECIAL, r"\\$1"), F.lit(r"(?![\w-])"))
+    return F.concat(F.lit(r"(?U)(?<![\w-])"), F.regexp_replace(t, _REGEX_SPECIAL, r"\\$1"), F.lit(r"(?![\w-])"))
 
 
 def whole_word(text: Column, term: Column) -> Column:

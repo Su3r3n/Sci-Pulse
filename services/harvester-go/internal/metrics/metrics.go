@@ -18,6 +18,8 @@ type Metrics struct {
 	ProduceLatencySeconds      *prometheus.HistogramVec
 	LastSuccessTimestampSecond *prometheus.GaugeVec
 	RegistryProjects           *prometheus.GaugeVec
+	GHArchiveMissingHours      prometheus.Counter
+	GHArchiveLongLines         prometheus.Counter
 }
 
 // New creates and registers all harvester metrics with reg.
@@ -60,6 +62,14 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "harvester_registry_projects",
 			Help: "Number of tracked projects known to harvester by status.",
 		}, []string{"status"}),
+		GHArchiveMissingHours: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "harvester_gharchive_missing_hours_total",
+			Help: "GH Archive hour files skipped for good: HTTP 404 for an hour older than six hours.",
+		}),
+		GHArchiveLongLines: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "harvester_gharchive_long_lines_total",
+			Help: "GH Archive lines over the size limit that were dropped while a repository filter was on.",
+		}),
 	}
 
 	if reg != nil {
@@ -73,6 +83,8 @@ func New(reg prometheus.Registerer) *Metrics {
 			m.ProduceLatencySeconds,
 			m.LastSuccessTimestampSecond,
 			m.RegistryProjects,
+			m.GHArchiveMissingHours,
+			m.GHArchiveLongLines,
 		)
 	}
 	return m
@@ -129,5 +141,19 @@ func (m *Metrics) SetLastSuccess(source, scope string, ts time.Time) {
 func (m *Metrics) SetRegistryProjects(status string, count int) {
 	if m != nil {
 		m.RegistryProjects.WithLabelValues(status).Set(float64(count))
+	}
+}
+
+// IncGHArchiveMissingHour counts an hour file skipped for good.
+func (m *Metrics) IncGHArchiveMissingHour() {
+	if m != nil {
+		m.GHArchiveMissingHours.Inc()
+	}
+}
+
+// IncGHArchiveLongLine counts an over-long GH Archive line that was dropped without a DLQ record.
+func (m *Metrics) IncGHArchiveLongLine() {
+	if m != nil {
+		m.GHArchiveLongLines.Inc()
 	}
 }

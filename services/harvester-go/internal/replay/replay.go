@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -377,4 +378,14 @@ func committedOffsets(ctx context.Context, cl *kgo.Client, group, topic string, 
 		}
 	}
 	return out, nil
+}
+
+// KnownReasons returns the reason codes that have a replay rule, sorted.
+func KnownReasons() []string {
+	out := make([]string, 0, len(Rules))
+	for code := range Rules {
+		out = append(out, code)
+	}
+	sort.Strings(out)
+	return out
 }

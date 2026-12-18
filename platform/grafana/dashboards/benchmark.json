@@ -1,0 +1,236 @@
+{
+  "uid": "scipulse-benchmark",
+  "title": "Benchmark",
+  "tags": [
+    "scipulse"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Events in range",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT count() AS events FROM bench_events WHERE $__timeFilter(ingested_at)",
+          "queryType": "table",
+          "editorType": "sql",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "e2e latency p95 in range, ms",
+      "type": "stat",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT round(quantile(0.95)((toUnixTimestamp64Micro(ingested_at) - toUnixTimestamp64Micro(produced_at)) / 1000), 1) AS p95_ms FROM bench_events WHERE $__timeFilter(ingested_at)",
+          "queryType": "table",
+          "editorType": "sql",
+          "format": 1
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Consumer lag ch_synthetic",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(kafka_consumergroup_lag{consumergroup=\"ch_synthetic\"})",
+          "legendFormat": "ch_synthetic"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Events per second in bench_events",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT toDateTime(toStartOfSecond(ingested_at)) AS time, count() AS events_per_s FROM bench_events WHERE $__timeFilter(ingested_at) GROUP BY time ORDER BY time",
+          "queryType": "timeseries",
+          "editorType": "sql",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "e2e latency p50 / p95 / p99, ms (10 s)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "rawSql": "SELECT toDateTime(toStartOfInterval(ingested_at, INTERVAL 10 SECOND)) AS time, quantile(0.5)((toUnixTimestamp64Micro(ingested_at) - toUnixTimestamp64Micro(produced_at)) / 1000) AS p50_ms, quantile(0.95)((toUnixTimestamp64Micro(ingested_at) - toUnixTimestamp64Micro(produced_at)) / 1000) AS p95_ms, quantile(0.99)((toUnixTimestamp64Micro(ingested_at) - toUnixTimestamp64Micro(produced_at)) / 1000) AS p99_ms FROM bench_events WHERE $__timeFilter(ingested_at) GROUP BY time ORDER BY time",
+          "queryType": "timeseries",
+          "editorType": "sql",
+          "format": 0
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "loadgen rate: offered vs achieved, events/s",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "loadgen_offered_rate",
+          "legendFormat": "offered"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "loadgen_achieved_rate",
+          "legendFormat": "achieved"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "loadgen produce errors/s",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(loadgen_produce_errors_total[1m])",
+          "legendFormat": "errors/s"
+        }
+      ]
+    }
+  ]
+}

@@ -39,6 +39,13 @@ func Build(snap registry.Snapshot, sources []string) []source.Job {
 		}
 		seen[name] = true
 
+		if name == "gharchive" {
+			// One global job: an hour file is read once for all projects, not once per project.
+			if job, ok := globalGHArchiveJob(projects); ok {
+				out = append(out, job)
+			}
+			continue
+		}
 		out = append(out, source.Job{Source: name})
 		if !projectSources[name] {
 			continue
@@ -114,4 +121,31 @@ func hasNonBlank(values []string) bool {
 		}
 	}
 	return false
+}
+
+// GHArchiveScope is the cursor scope of the single GH Archive job.
+const GHArchiveScope = "global"
+
+// globalGHArchiveJob builds the one GH Archive job: its Repos are the union of the repositories of the
+// active projects (compared without case, first spelling kept). GH Archive files hold the events of all
+// of GitHub, so a job per project would scan every hour file once per project. Without any repository
+// there is no job and nothing is downloaded.
+func globalGHArchiveJob(projects []registry.Project) (source.Job, bool) {
+	var repos []string
+	seen := make(map[string]bool)
+	for _, p := range projects {
+		for _, r := range p.Repos {
+			name := strings.TrimSpace(r.FullName)
+			key := strings.ToLower(name)
+			if name == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			repos = append(repos, name)
+		}
+	}
+	if len(repos) == 0 {
+		return source.Job{}, false
+	}
+	return source.Job{Source: "gharchive", Project: GHArchiveScope, Repos: repos}, true
 }

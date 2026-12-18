@@ -109,3 +109,25 @@ func TestBySourceGroupsJobs(t *testing.T) {
 		t.Fatalf("openalex group does not match its jobs")
 	}
 }
+
+func TestBuildGHArchiveIsOneGlobalJobWithUnionOfRepos(t *testing.T) {
+	snap := snapshotFixture()
+	snap.Projects = append(snap.Projects,
+		registry.Project{ID: 6, Slug: "dup", Priority: 4, Status: "active", Repos: []registry.Repo{{FullName: "ORG/Alpha"}, {FullName: "org/new"}}},
+		registry.Project{ID: 7, Slug: "off", Priority: 1, Status: "paused", Repos: []registry.Repo{{FullName: "org/paused"}}},
+	)
+	jobs := Build(snap, []string{"gharchive"})
+	if len(jobs) != 1 {
+		t.Fatalf("jobs = %+v, want exactly one", jobs)
+	}
+	j := jobs[0]
+	want := []string{"org/alpha", "org/alpha-tools", "org/zeta", "org/new"}
+	if j.Source != "gharchive" || j.Scope() != "global" || !reflect.DeepEqual(j.Repos, want) {
+		t.Fatalf("job = %+v, want scope global and repos %v", j, want)
+	}
+
+	// No repositories at all: no job, so nothing is downloaded.
+	if jobs := Build(registry.Snapshot{Projects: []registry.Project{{ID: 1, Slug: "x", Status: "active"}}}, []string{"gharchive"}); len(jobs) != 0 {
+		t.Fatalf("jobs without repos = %+v", jobs)
+	}
+}

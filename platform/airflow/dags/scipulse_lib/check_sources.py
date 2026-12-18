@@ -6,7 +6,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
-from scipulse_lib.callbacks import insert_rows
+from scipulse_lib.callbacks import existing_task_ids, insert_rows
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +58,9 @@ def check_sources(candidates, probe, kafka_ok, sr_ok, run_id: str = "", dag_id: 
 
     if down:
         log.warning("sources unavailable, skipped: %s", ",".join(down))
-        insert_rows([_skipped_row(s, run_id, dag_id) for s in down])
+        # Повтор задачи (retry) не дублирует строки: уже записанные check_sources:<src> этого запуска пропускаются.
+        done = existing_task_ids(run_id, dag_id, "check_sources:") if run_id else set()
+        insert_rows([_skipped_row(s, run_id, dag_id) for s in down if f"check_sources:{s}" not in done])
     if not ok:
         raise RuntimeError("all sources are unavailable: " + ",".join(down))
     return ok
