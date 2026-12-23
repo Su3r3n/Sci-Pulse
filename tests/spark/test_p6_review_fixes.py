@@ -170,3 +170,30 @@ def test_gh_regex_left_boundary(spark):
     assert got["see github.com/o/r."] == ["o/r."]
     assert got["https://github.com/o/r"] == ["o/r"]
     assert got["https://www.github.com/o/r"] == ["o/r"]
+
+
+# ---------------------------------------------------------------------------
+# P6-I1: whole_word (Java regex) и keyword_in_text (Python) совпадают на не-ASCII
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "term,text",
+    [
+        ("Zürich", "Institute at ETH Zürich, Switzerland"),
+        ("Zürich", "Zürichsee region"),  # продолжение слова: не совпадает
+        ("zurich", "ETH Zürich"),
+        ("München", "LMU München, Germany"),
+        ("München", "Müncheners"),
+        ("Москва", "Институт ядерной физики, Москва"),
+        ("Москва", "Подмосква"),
+        ("ЦЕРН", "лаборатория церн рядом"),
+        ("Москва", "Москва-река"),  # дефис продолжает слово
+    ],
+)
+def test_whole_word_matches_python_keyword_in_text_on_non_ascii(spark, term, text):
+    lr = importlib.import_module("link_rules")
+    pm = importlib.import_module("project_match")
+    df = spark.createDataFrame([(text, term)], "t string, k string")
+    got = df.select(lr.whole_word(F.col("t"), F.col("k")).alias("m")).collect()[0]["m"]
+    assert got == pm.keyword_in_text(term, text)

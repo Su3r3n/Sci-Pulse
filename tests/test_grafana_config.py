@@ -308,6 +308,7 @@ DASHBOARD_SOURCES = {
     "hep-software-impact": {"v_hep_software_impact"},
     "live-activity": {"dm_live_activity", "v_repos_current"},
     "pipeline-health": {"dm_pipeline_health", "v_mart_freshness", *NEW_VIEWS},
+    "benchmark": {"bench_events"},
 }
 
 
@@ -509,3 +510,10 @@ def test_compose_has_no_gf_install_plugins():
         if "GF_INSTALL_PLUGINS" in ln and not ln.lstrip().startswith("#")
     ]
     assert not lines, f"GF_INSTALL_PLUGINS still in compose: {lines}"
+
+
+def test_consumer_lag_rule_excludes_benchmark_group():
+    """S5, R-9: at 25k events/s ch_synthetic lag reaches 13-22k; it must not fire ConsumerLagHigh."""
+    rule = next(r for r in _load_rules() if r["title"] == "ConsumerLagHigh")
+    expr = rule["data"][0]["model"]["expr"]
+    assert 'consumergroup!="ch_synthetic"' in expr and "clamp_min(" in expr

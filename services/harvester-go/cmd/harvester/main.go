@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -45,11 +46,13 @@ type appConfig struct {
 	SchemaRegistryURL    string        `env:"SCHEMA_REGISTRY_URL" default:"http://schema-registry:8081"`
 	DatabaseDSN          string        `env:"HARVESTER_DB_DSN"`
 	DatabaseURL          string        `env:"DATABASE_URL"` // alias used by docker-compose
+	DBMaxConns           int           `env:"HARVESTER_DB_MAX_CONNS" default:"4"`
 	MetricsAddr          string        `env:"HARVESTER_METRICS_ADDR" default:":8082"`
 	HTTPAddr             string        `env:"HTTP_ADDR"` // alias used by docker-compose
 	CacheDir             string        `env:"HARVESTER_CACHE_DIR" default:"data/cache"`
 	PollInterval         time.Duration `env:"HARVESTER_POLL_INTERVAL" default:"5m"`
 	BatchSize            int           `env:"HARVESTER_BATCH_SIZE" default:"100"`
+	BatchMaxBytes        int           `env:"HARVESTER_BATCH_MAX_BYTES" default:"8388608"`
 	DrainTimeout         time.Duration `env:"HARVESTER_DRAIN_TIMEOUT" default:"15s"`
 	LogLevel             string        `env:"LOG_LEVEL" default:"info"`
 
@@ -78,11 +81,22 @@ type appConfig struct {
 	ZenodoBaseURL     string        `env:"ZENODO_BASE_URL" default:"https://zenodo.org/api"`
 	ZenodoPageSize    int           `env:"ZENODO_PAGE_SIZE" default:"25"`    // never above 25: anonymous Zenodo API limit
 	ZenodoPoliteDelay time.Duration `env:"ZENODO_POLITE_DELAY" default:"1s"` // never below 1s
+
+	GHArchiveBaseURL         string        `env:"GHARCHIVE_BASE_URL" default:"https://data.gharchive.org"`
+	GHArchiveInitialLookback time.Duration `env:"GHARCHIVE_INITIAL_LOOKBACK" default:"24h"`
+	GHArchiveMaxHoursPerPass int           `env:"GHARCHIVE_MAX_HOURS_PER_PASS" default:"6"`
+	GHArchiveSpeed           float64       `env:"GHARCHIVE_SPEED" default:"0"` // 0: no pacing; 60 replays an hour of events in a minute
+	GHArchiveCacheRetention  time.Duration `env:"GHARCHIVE_CACHE_RETENTION" default:"48h"`
+	BatchMaxWait             time.Duration `env:"HARVESTER_BATCH_MAX_WAIT" default:"1s"`
 }
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "harvester: %v\n", err)
+		var ue *usageError
+		if errors.As(err, &ue) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -149,7 +163,11 @@ func run(args []string) error {
 		return errors.New("state database is required outside --offline: set HARVESTER_DB_DSN or DATABASE_URL")
 	}
 	if cfg.DatabaseDSN != "" {
-		pool, err := pgxpool.New(rootCtx, cfg.DatabaseDSN)
+		poolCfg, err := statePoolConfig(cfg.DatabaseDSN, cfg.DBMaxConns)
+		if err != nil {
+			return err
+		}
+		pool, err := pgxpool.NewWithConfig(rootCtx, poolCfg)
 		if err != nil {
 			return fmt.Errorf("connect harvester db: %w", err)
 		}
@@ -259,14 +277,16 @@ func run(args []string) error {
 	}
 
 	r := runner.New(sources, nil, store, kafkaSink, m, logger, runner.Config{
-		BatchSize:    cfg.BatchSize,
-		DrainTimeout: cfg.DrainTimeout,
-		PollInterval: cfg.PollInterval,
-		Offline:      *offline,
-		Jobs:         jobs,
-		Locker:       locker,
-		LockWait:     *lockWait,
-		Until:        until,
+		BatchSize:     cfg.BatchSize,
+		BatchMaxBytes: cfg.BatchMaxBytes,
+		BatchMaxWait:  cfg.BatchMaxWait,
+		DrainTimeout:  cfg.DrainTimeout,
+		PollInterval:  cfg.PollInterval,
+		Offline:       *offline,
+		Jobs:          jobs,
+		Locker:        locker,
+		LockWait:      *lockWait,
+		Until:         until,
 	})
 
 	if mode == "daemon" && !until.IsZero() {
@@ -347,6 +367,9 @@ func runReplayDLQ(args []string) error {
 	}
 	if strings.TrimSpace(*reason) == "" {
 		return errors.New("replay-dlq: --reason is required")
+	}
+	if err := checkReplayReason(strings.TrimSpace(*reason)); err != nil {
+		return err
 	}
 	sinceT, err := time.Parse(time.RFC3339, strings.TrimSpace(*since))
 	if err != nil {
@@ -490,6 +513,18 @@ func buildSources(
 				Metrics:     m,
 				Logger:      logger,
 			}))
+		case "gharchive":
+			out = append(out, source.NewGHArchiveSource(source.GHArchiveConfig{
+				BaseURL:         cfg.GHArchiveBaseURL,
+				CacheDir:        cfg.CacheDir,
+				InitialLookback: cfg.GHArchiveInitialLookback,
+				MaxHoursPerPass: cfg.GHArchiveMaxHoursPerPass,
+				Speed:           cfg.GHArchiveSpeed,
+				CacheRetention:  cfg.GHArchiveCacheRetention,
+				Offline:         offline,
+				Metrics:         m,
+				Logger:          logger,
+			}))
 		case "zenodo":
 			out = append(out, source.NewZenodoSource(source.ZenodoConfig{
 				BaseURL:     cfg.ZenodoBaseURL,
@@ -539,4 +574,33 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+// usageError is a command-line mistake; main exits with code 2 for it.
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+// checkReplayReason rejects a --reason without a replay rule, before anything connects to Kafka.
+func checkReplayReason(reason string) error {
+	known := replay.KnownReasons()
+	if slices.Contains(known, reason) {
+		return nil
+	}
+	return &usageError{msg: fmt.Sprintf("replay-dlq: unknown --reason %q; known reasons: %s", reason, strings.Join(known, ", "))}
+}
+
+// statePoolConfig builds the config of the main state-DB pool. maxConns comes from
+// HARVESTER_DB_MAX_CONNS and must be positive: without a limit the pool takes pgx's default and
+// can exhaust the server's connection slots next to the lock pool and other services.
+func statePoolConfig(dsn string, maxConns int) (*pgxpool.Config, error) {
+	if maxConns <= 0 || maxConns > math.MaxInt32 {
+		return nil, fmt.Errorf("HARVESTER_DB_MAX_CONNS must be a positive integer, got %d", maxConns)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("harvester db config: %w", err)
+	}
+	cfg.MaxConns = int32(maxConns)
+	return cfg, nil
 }

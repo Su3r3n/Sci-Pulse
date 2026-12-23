@@ -1,33 +1,36 @@
 // Package api implements the loadgen control API of §5.6:
 //
-//	POST   /api/v1/stress-test?rate=...&duration=...&profile=steady|burst
+//	POST   /api/v1/stress-test?rate=...&duration=...&profile=steady|burst  -> 202, 409 if a run is active
 //	GET    /api/v1/status
-//	DELETE /api/v1/stress-test
-//
-// The generator itself (pacing, synthetic_event.v1 production) is planned for S5. Until then the
-// control plane is a stub: it validates requests, reports an idle state and refuses to start a run.
+//	DELETE /api/v1/stress-test                                             -> stop, back to background load
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/scipulse/scipulse/services/loadgen-go/internal/gen"
 )
 
 // Profiles accepted by POST /api/v1/stress-test.
 const (
-	ProfileSteady = "steady"
-	ProfileBurst  = "burst"
+	ProfileSteady = gen.ProfileSteady
+	ProfileBurst  = gen.ProfileBurst
 )
 
-// Status is the body of GET /api/v1/status.
-type Status struct {
-	State        string  `json:"state"`
-	OfferedRate  float64 `json:"offered_rate"`
-	AchievedRate float64 `json:"achieved_rate"`
+// Controller is the generator as seen by the control API.
+type Controller interface {
+	// StartRun returns gen.ErrBusy while another run is active.
+	StartRun(rate int, duration time.Duration, profile string) (gen.RunInfo, error)
+	// StopRun stops the active run and flushes the producer buffer within ctx; false if none ran.
+	StopRun(ctx context.Context) (bool, error)
+	Status() gen.Status
 }
 
 // StressRequest is a validated POST /api/v1/stress-test request.
@@ -57,8 +60,8 @@ func ParseStressRequest(q func(string) string) (StressRequest, error) {
 	return StressRequest{Rate: rate, Duration: duration, Profile: profile}, nil
 }
 
-// Register adds the control routes to mux.
-func Register(mux *http.ServeMux, logger *slog.Logger) {
+// Register adds the control routes to mux. flushTimeout bounds the producer flush on DELETE.
+func Register(mux *http.ServeMux, ctrl Controller, flushTimeout time.Duration, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -68,17 +71,32 @@ func Register(mux *http.ServeMux, logger *slog.Logger) {
 			writeProblem(w, http.StatusBadRequest, "Invalid stress-test parameters", err.Error())
 			return
 		}
-		logger.Info("stress test requested but generator is not implemented yet",
-			"rate", req.Rate, "duration", req.Duration, "profile", req.Profile)
-		writeProblem(w, http.StatusNotImplemented, "Not implemented",
-			"load generation is scheduled for sprint S5 (§10.9); the control plane only validates requests")
+		info, err := ctrl.StartRun(req.Rate, req.Duration, req.Profile)
+		switch {
+		case errors.Is(err, gen.ErrBusy):
+			writeProblem(w, http.StatusConflict, "Stress test already running", "stop it with DELETE /api/v1/stress-test or wait for it to finish")
+		case err != nil:
+			logger.Error("start stress test", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "Cannot start stress test", err.Error())
+		default:
+			writeJSON(w, http.StatusAccepted, info)
+		}
 	})
 	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, Status{State: "idle"})
+		writeJSON(w, http.StatusOK, ctrl.Status())
 	})
+	// DELETE is idempotent: it always answers 200 {"stopped": bool}; stopped=false means no run was
+	// active. A flush failure (timeout) is reported as 500 but the run is stopped regardless.
 	mux.HandleFunc("DELETE /api/v1/stress-test", func(w http.ResponseWriter, r *http.Request) {
-		// Nothing runs yet, so stopping is an idempotent no-op.
-		w.WriteHeader(http.StatusNoContent)
+		ctx, cancel := context.WithTimeout(r.Context(), flushTimeout)
+		defer cancel()
+		stopped, err := ctrl.StopRun(ctx)
+		if err != nil {
+			logger.Error("flush after stop", "error", err)
+			writeProblem(w, http.StatusInternalServerError, "Run stopped, buffer flush failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
 	})
 }
 

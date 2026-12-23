@@ -45,7 +45,9 @@ step 12_grafana_rules     bash -c "curl -fsS -u \${GF_SECURITY_ADMIN_USER:-admin
 # Сид реестра (решение владельца 2026-12-15): без проектов link_entities и gold_impact дают 0 строк и горит MartStale.
 # Идемпотентно; Python на хосте не нужен. Ключ берётся из .env и в лог не пишется.
 REG_KEY=$(grep -E '^REGISTRY_API_KEY=' .env 2>/dev/null | tail -1 | cut -d= -f2-)
-step 12a_seed_registry   docker run --rm --network scipulse_scipulse -v "$PWD/reference:/r:ro" \
+# Git Bash на Windows переписывает /r/... в R:/...: отключаем это и берём путь в виде C:/... (pwd -W).
+HOST_PWD=$(pwd -W 2>/dev/null || pwd)
+step 12a_seed_registry   env MSYS_NO_PATHCONV=1 docker run --rm --network scipulse_scipulse -v "$HOST_PWD/reference:/r:ro" \
   -e SEED_URL=http://registry:8080 -e REGISTRY_API_KEY="${REG_KEY:-scipulse-registry-dev-key-change-me}" \
   python:3.12-alpine python /r/seed_registry.py
 if ! $C ps --status running --services 2>/dev/null | grep -q '^airflow-scheduler$'; then

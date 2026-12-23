@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scipulse/scipulse/services/common-go/config"
 	"github.com/scipulse/scipulse/services/common-go/obs"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/cache"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/metrics"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/ratelimit"
+	"github.com/scipulse/scipulse/services/harvester-go/internal/replay"
 	"github.com/scipulse/scipulse/services/harvester-go/internal/state"
 )
 
@@ -193,5 +196,55 @@ func TestParseUntilIsUTC(t *testing.T) {
 	}
 	if empty, err := parseUntil("  "); err != nil || !empty.IsZero() {
 		t.Fatalf("empty --until must mean no bound, got %v, %v", empty, err)
+	}
+}
+
+func TestStatePoolConfig(t *testing.T) {
+	const dsn = "postgres://u:p@localhost:5432/db"
+	cfg, err := statePoolConfig(dsn, 4)
+	if err != nil {
+		t.Fatalf("statePoolConfig: %v", err)
+	}
+	if cfg.MaxConns != 4 {
+		t.Fatalf("MaxConns = %d, want 4", cfg.MaxConns)
+	}
+	for _, n := range []int{0, -1} {
+		if _, err := statePoolConfig(dsn, n); err == nil || !strings.Contains(err.Error(), "HARVESTER_DB_MAX_CONNS") {
+			t.Fatalf("maxConns %d: err = %v, want HARVESTER_DB_MAX_CONNS error", n, err)
+		}
+	}
+	if _, err := statePoolConfig("not a dsn ://", 4); err == nil {
+		t.Fatal("bad dsn: want error")
+	}
+}
+
+func TestDBMaxConnsEnv(t *testing.T) {
+	var cfg appConfig
+	t.Setenv("HARVESTER_DB_MAX_CONNS", "")
+	if err := config.Load(&cfg); err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	if cfg.DBMaxConns != 4 {
+		t.Fatalf("default DBMaxConns = %d, want 4", cfg.DBMaxConns)
+	}
+	t.Setenv("HARVESTER_DB_MAX_CONNS", "abc")
+	if err := config.Load(&appConfig{}); err == nil {
+		t.Fatal("non-numeric HARVESTER_DB_MAX_CONNS: want config error")
+	}
+}
+
+func TestReplayDLQRejectsUnknownReason(t *testing.T) {
+	err := runReplayDLQ([]string{"--reason", "no_such_code", "--since", "2026-01-01T00:00:00Z"})
+	var ue *usageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want usageError (exit code 2)", err)
+	}
+	for _, code := range replay.KnownReasons() {
+		if !strings.Contains(err.Error(), code) {
+			t.Fatalf("message %q does not list known reason %q", err, code)
+		}
+	}
+	if err := checkReplayReason("bad_doi"); err != nil {
+		t.Fatalf("known reason rejected: %v", err)
 	}
 }

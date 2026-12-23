@@ -15,6 +15,17 @@ from common import (
     set_watermark,
 )
 
+# S6-B: one task must not hold a large share of the batch. Bronze files are combined into ~128 MB splits, and after
+# Avro decoding plus cache() a 100k-row batch in 2 partitions overflowed the 2g driver (local[*]) heap.
+ROWS_PER_PARTITION = int(os.getenv("BRONZE_TO_SILVER_ROWS_PER_PARTITION", "5000"))
+
+
+def batch_partitions(batch_rows: int, parallelism: int, rows_per_partition: int = ROWS_PER_PARTITION) -> int:
+    """Number of partitions for a bronze batch: at least `parallelism`, about `rows_per_partition` rows each."""
+    per = max(1, rows_per_partition)
+    return max(1, parallelism, -(-batch_rows // per))
+
+
 ROUTES = {
     "org.scipulse.v1.Paper": ("papers", None),
     "org.scipulse.v1.RepoSnapshot": ("repos", "raw.code.github"),
@@ -272,6 +283,7 @@ def main() -> None:
         spark.stop()
         return
 
+    bronze_df = bronze_df.repartition(batch_partitions(batch_rows, spark.sparkContext.defaultParallelism))
     resolver = sr_resolver(os.getenv("SCHEMA_REGISTRY_URL", "http://schema-registry:8081"))
     # Ошибка резолвера или реестра роняет джобу (код 1): watermark не двигается.
     process_batch(spark, bronze_df, resolver, load_repo_slugs(spark))

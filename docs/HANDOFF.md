@@ -1,9 +1,112 @@
-# Записка для передачи работы: Волна 1 закрыта, Волна 2 принята (make nuke && make up-full, H1 16/16), ждёт PR в main
+# Записка для передачи работы: Волны 1 и 2 приняты и слиты в main (PR #6), Волна 3: S5 и S6 сделаны, PR #7 ждёт слияния
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
 
-## 0h. Итоги на 2026-12-15: приёмка Волны 2 пройдена (читать первым, затем 0g, 0f, 0e, 0d, 0c, 0b, 0a и 0)
+## 0k. Итоги на 2026-12-24: приёмка v1.0 на чистом стенде пройдена, PR #7 открыт (читать первым, затем 0j, 0i ... 0)
+
+- **README** переписан только на английском (для резюме): бейджи, Highlights, схема Mermaid, свёрнутая карта кода по файлам,
+  стек, замеры, быстрый старт. Коммит `838dd72`.
+- **PR #7** (`claude/upbeat-goodall-bw07ld` → `main`): CI зелёный (16 проверок), Auto-fix включён. Слияние и тег `v1.0` — по команде владельца.
+- **Красный CI проверен:** временная ветка без поля `title` в `paper.v1.avsc` уронила `contracts` (3 subject,
+  `READER_FIELD_MISSING_DEFAULT_VALUE`), а также pytest, Go `common-go` и Spark; ветка удалена.
+- **Docker Desktop не стартовал:** сломанные AF_UNIX-сокеты от 16.12 в `%LOCALAPPDATA%\Docker\run` (ошибка 1920, не удаляются ни
+  `Remove-Item`, ни `fsutil`). Помогло переименование папки `run` владельцем. Кнопку «Reset to factory defaults» не нажимать.
+- **Чистый стенд** (`make nuke` по команде владельца, рецепты `Makefile` вручную, `make` на стенде нет):
+  - первый прогон H1: 13/16. Connect на холодном старте поднимался 161 с при окне healthcheck 150 с, поэтому `up --wait` упал,
+    `connect-init` и harvester не стартовали, Grafana ещё не была готова; сид падал из-за Git Bash (`/r/...` → `R:/...`).
+    Исправлено: `start_period: 120s` у `connect` (`docker-compose.yml`), `MSYS_NO_PATHCONV=1` и `pwd -W` в `scripts/h1_live_check.sh`;
+  - повторно `nuke` и H1: **16/16 PASS** за 15 мин; оба прогона `scipulse_etl` `success`, 22 задачи `success` в `ops_pipeline_runs`;
+    витрины `dm_research_trends` 5, `dm_hep_software_impact` 4, `live_papers_1m` 9; 10 правил Grafana `ok`, все `inactive`;
+  - `make e2e` (офлайн-сбор + 8 шагов Spark): все шаги с кодом 0, 737 с;
+  - короткий бенчмарк (`--steps 1000,5000,10000 --duration 30`): без насыщения, p95 506 / 536 / 543 мс, max lag 82 / 1160 / 3460.
+- В Git Bash для `docker ... run ... bash /opt/etl/steps.sh` нужен `MSYS_NO_PATHCONV=1`, иначе путь внутри контейнера переписывается.
+- Тестовый venv в scratchpad сломался (pytest не импортируется); пересоздан как `venv2`.
+
+Осталось: слияние PR #7 и тег `v1.0` по команде владельца; видео записывает владелец.
+
+## 0j. Итоги на 2026-12-17: S6, часть 1 — хвосты, GH Archive, CI, C3, большой объём (читать первым, затем 0i, 0h ... 0)
+
+План S6: `docs/plans/wave3-s6-plan.md`, утверждён владельцем «утверждаю» по рекомендациям:
+- GH Archive качаем за 24 ч;
+- S6-B — в отдельном каталоге;
+- MinIO остаётся, решение в ADR-009;
+- секреты Airflow — в `.env`;
+- e2e в CI только вручную;
+- для проверки красного CI — временная ветка.
+
+Исполнители: coder-1, coder-2 и tester (sonnet), критик (opus) — 3 прохода; стенд и замеры — оркестратор.
+
+**Хвосты Волны 2** (таблица раздела 2 обновлена):
+- S3-M1: `CatchUp` с маркером транзакции в хвосте (`KeepControlRecords` и `ReadCommitted`, тест на kfake).
+- S3-M7: пул pgx (`HARVESTER_DB_MAX_CONNS`).
+- C2-I2: проверка `--reason`.
+- P6-I1: `(?U)`.
+- CONSTRAINTS. Плагин Grafana передаёт таймаут на 3–4 с больше, поэтому `queryTimeout` 50. Все дашборды отвечают без ошибок.
+- P2-I1: секреты только у scheduler. В `.env` стенда новые `AIRFLOW_FERNET_KEY` и `AIRFLOW_JWT_SECRET`, старый публичный ключ
+  ротирован (`airflow rotate-fernet-key`); проверка `scripts/check_env.py`, в `up-full` она идёт первой.
+- m8, MERGE `OR`, S3-M3 и S3-M6 оказались закрыты раньше.
+
+**GH Archive (C6):**
+- источник `gharchive`: одна задача на все репозитории реестра, курсор `YYYY-MM-DD-HH`;
+- 404 старого часа пропускается, только если следующий час уже опубликован;
+- кеш с ротацией 48 ч, `HARVESTER_BATCH_MAX_WAIT` (1 с);
+- живьём: 23 часа за 45 с, кеш 107 МБ, пик ~15 МиБ;
+- в реестре стенда 3 проекта, поэтому событий нашлось 2 — оба `root-project/root`, оба дошли до `live_code_1m`;
+- час архива сейчас весит ~3,5 МБ, а не 50–150 МБ.
+
+**C3 (S6-K):** 10 прогонов с посекундным учётом, потерь нет. ADR-010 — известное ограничение at-least-once.
+
+**`bronze_to_silver` на большом объёме (S6-B):** 10k за 74 с, 100k за 823 с, 630k за 4 538 с.
+- Найдены и исправлены три причины OOM: окно по NULL arXiv, всего 2 партиции на батч, кеш в куче.
+- Подробности — в `docs/benchmarks/bench.md`.
+
+**CI** (`.github/workflows/ci.yml`):
+- Go с `-race`, pytest, тесты Spark в образе, совместимость схем в режиме FULL, импорт DAG, e2e по dispatch;
+- на GitHub ещё не запускался;
+- в `go.mod` harvester добавлен `kylelemons/godebug` (indirect), иначе с `GOWORK=off` пробы не собираются.
+
+**Стенд:**
+- рост `silver.papers` с 6 до 1310 (INSPIRE из C5) принят владельцем: `dq_run --accept-row-count --approved-by beish`;
+- `scipulse_etl` зелёный, все 11 задач.
+
+**Документы:** `docs/contracts.md`, ADR-008 (Р-9), ADR-009 (MinIO), ADR-010, runbook (C2-I2, P7-I2, GH Archive).
+
+Следующее:
+- README и отчёт;
+- прогон CI на GitHub, временная ветка для красного CI;
+- финальное ревью;
+- проверка на чистом стенде — только по команде владельца;
+- PR и тег `v1.0` — только по командам владельца.
+
+## 0i. Итоги на 2026-12-16: S5 (нагрузка, chaos, тюнинг) сделан (читать первым, затем 0h, 0g, 0f ... 0)
+
+PR #6 (Волна 2) слит в `main` 2026-12-16 (merge-коммит `2f96446`); работа идёт дальше в той же ветке `claude/upbeat-goodall-bw07ld`.
+План S5: `docs/plans/wave3-s5-plan.md` (утверждён «да, по рекомендациям»: лимиты памяти можно поднимать только на время замера —
+не понадобилось; хвосты Волны 2 → S6; CI → S6-4). Исполнители по `CLAUDE.md`: coder-1, coder-2, tester на sonnet; ревью и
+живые прогоны — оркестратор.
+
+- **loadgen** (`services/loadgen-go/internal/gen`): пейсер на token bucket, steady/burst, фон 40 соб/с, Avro `synthetic_event.v1`
+  по schema id, метрики `loadgen_{offered,achieved}_rate`, `loadgen_sent_total`, `loadgen_produce_errors_total`; API §5.6
+  (`POST` 202/409, `DELETE` 200 `{"stopped":bool}`, `GET /status`).
+- **ClickHouse:** `synthetic_queue` (группа `ch_synthetic`, как в ТЗ §2.3; в плане сначала было `ch_bench` — исправлено) →
+  `mv_synthetic_bench` → `bench_events` (`ingested_at = now64(6)`). Дашборд Benchmark (`scipulse-benchmark`), всего 5 дашбордов.
+- **Бенчмарк** (`docs/benchmarks/bench.md`): 1k–25k соб/с без насыщения, на каждой ступени отправлено = сохранено, p95 0,5–0,9 с,
+  p99 до 1,8 с, lag до 13 тыс. Лимиты памяти по умолчанию. S5-5: 3 консьюмера ухудшили p50/p95 почти вдвое → оставлен 1.
+  Р-9: `ConsumerLagHigh` больше не смотрит на `ch_synthetic`, сумма через `clamp_min`.
+- **Chaos** (`docs/benchmarks/chaos.md`, `chaos_log.csv`): C1–C5 PASS. Находки:
+  1. первый C3 потерял ~1000 событий (блок Kafka engine при остановке ClickHouse), повтор — без потерь: **открыто для S6**;
+  2. первый C5 — OOM harvester на живом INSPIRE (пачка 100 статей по ~1 МБ): **исправлено** — `HARVESTER_BATCH_MAX_BYTES`
+     (8 МБ) в `runner.go` и `GOMEMLIMIT=96MiB` в compose, пик 93 МБ из 128;
+  3. критерий восстановления и снимок silver в скриптах исправлены (lag ≤ поток за 1 с; `silver.papers` в сравнении).
+- **Время `bronze_to_silver`:** 32–34 с на 8–16 строк (старт Spark), 211 с на 2574 строки INSPIRE; большой объём — в S6.
+- **Заметка:** `go.work.sum` (незакоммиченная правка владельца до сессии) был случайно откатан исполнителем по моей инструкции;
+  восстановлен командой `go list -m all` (go-tooling заново дописал суммы), в коммиты по-прежнему не входит.
+
+Следующее: S6 (хвосты Волны 2 из раздела 2, потеря блока Kafka engine в C3, большой объём `bronze_to_silver`, CI S6-4,
+GH Archive C6, README, релиз v1.0) — план S6 по команде владельца.
+
+## 0h. Итоги на 2026-12-15: приёмка Волны 2 пройдена (затем 0g, 0f, 0e, 0d, 0c, 0b, 0a и 0)
 
 По команде владельца «да, запускай», Windows-стенд (Docker Desktop, диск F:). `make` на стенде нет, поэтому выполнены рецепты
 `Makefile` напрямую:
@@ -281,25 +384,25 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 
 | Пункт | Суть | Где / владелец |
 | --- | --- | --- |
-| m8 | `from_avro` читает фиксированной схемой `paper.v1`, а не writer-схемой из Schema Registry (закрывается в P5) | `platform/spark/bronze_to_silver.py`, coder-2 |
-| MERGE `OR` | условие `ON ... OR doi OR arxiv_id` может упереться в проверку кардинальности, если дубли уже есть в silver | там же |
-| L6 | Grafana ставит плагин из интернета; без сети перезапускается (закрывается в P4: образ со встроенным плагином) | `docker-compose.yml`, coder-2 |
-| CONSTRAINTS | `grafana_ro` с `readonly=2` может снимать лимиты запроса; нужен профиль с `CONSTRAINTS` | `platform/clickhouse/00_users.sql` |
-| MinIO | образ `bitnamilegacy/minio` архивный; к релизу выбрать другое S3-хранилище и записать ADR | `docker-compose.yml` |
-| S3-M1 | хвостовой tombstone или маркер транзакции в компактной теме удержит `CatchUp` до лимита (сейчас Debezium в режиме `rewrite` их не пишет) | `internal/registry/reader.go`, coder-1 |
+| m8 | закрыто раньше (P5), подтверждено в S6: `avro_router.decode_records` декодирует writer-схемой по schema id из Schema Registry | `platform/spark/avro_router.py` |
+| MERGE `OR` | закрыто раньше, подтверждено в S6: `attach_silver_keys` (min ключ по paper_key, doi, arxiv_id) и `MERGE ON paper_key` без `OR`. S6-B: окно по `arxiv_clean` в `resolve_paper_keys` заменено агрегатом и join (OOM на 100k строк) | `platform/spark/paper_merge.py` |
+| L6 | закрыто раньше: образ Grafana собирается со встроенным плагином | `platform/grafana/Dockerfile` |
+| CONSTRAINTS | закрыто в S6: профиль `grafana_ro_profile` (`readonly=2`, `max_execution_time` 1–60, `max_memory_usage` от 100 МБ до 1 ГБ), на стенде нарушения дают код 452; `queryTimeout: 50` у источника Grafana (плагин добавляет 3–4 с) | `platform/clickhouse/00_users.sql`, `datasources.yml` |
+| MinIO | решено в S6: ADR-009, в v1.0 остаётся закреплённый `bitnamilegacy/minio`, замена — в части 2 | `docs/adr/ADR-009-object-storage-minio.md` |
+| S3-M1 | закрыто в S6: `kgo.KeepControlRecords()` + `ReadCommitted`; маркер транзакции двигает позицию, тест на kfake с commit-маркером и abort | `internal/registry/reader.go` |
 | S3-M2 | закрыто 2026-12-15: `--repair` читает bronze из одного закреплённого снапшота Iceberg (`_pinned_bronze`, `VERSION AS OF`) | `reconcile.py` |
-| S3-M3 | `--accept-row-count` принимает и падение числа строк; ограничить ростом | `dq_run.py`, coder-2 |
-| S3-M6/M7 | `check_repair_allowed` вызывается только тестами; основной пул pgx без ограничения | coder-2 / coder-1 |
+| S3-M3 | закрыто раньше, подтверждено в S6: при падении числа строк `accept_refused=row_count_decreased` | `dq_run.py` |
+| S3-M6/M7 | закрыто: `check_repair_allowed` вызывается первой строкой `_repair`; пул pgx harvester с `HARVESTER_DB_MAX_CONNS` (4) — S6 | `reconcile.py`, `cmd/harvester/main.go` |
 | C2-I1 | закрыто 2026-12-15: `replay-dlq` падает с «no progress», если 60 с (`Config.IdleTimeout`) не приходит ни одной записи | `internal/replay/replay.go` |
-| C2-I2 | Идемпотентность повтора `replay-dlq` действует только при том же `--since` (группа включает `--since`); at-least-once при сбое между публикацией и коммитом. Записать в runbook; `--reason` не валидируется в CLI | `docs/runbook.md` (tester), `cmd/harvester/main.go` |
-| P2-I1 | `check_sources:<src>` с `skipped` дублируются при повторе задачи; `GITHUB_TOKEN`, `MINIO_ROOT_PASSWORD`, `HARVESTER_DB_DSN` отдаются и api-server, и dag-processor (нужны только scheduler); Fernet-ключ и JWT-secret по умолчанию публичные (сменить вне dev) | `platform/airflow`, `docker-compose.yml`, coder-2 |
+| C2-I2 | закрыто в S6: `--reason` проверяется по списку правил (код 2); идемпотентность и at-least-once записаны в runbook | `cmd/harvester/main.go`, `docs/runbook.md` |
+| P2-I1 | закрыто в S6: без дублей `check_sources` (skipped); `GITHUB_TOKEN`, `HARVESTER_DB_DSN`, `MINIO_ROOT_PASSWORD`, `CLICKHOUSE_SPARK_PASSWORD` только у `airflow-scheduler`; Fernet и JWT из `.env` (`:?`), ключ стенда ротирован, проверка `scripts/check_env.py` | `platform/airflow`, `docker-compose.yml` |
 | Тесты Spark в песочнице | нужны `ICEBERG_JAR`, `PYSPARK_PYTHON` и `PYSPARK_DRIVER_PYTHON` на python из venv, иначе `PYTHON_VERSION_MISMATCH` | среда |
 | Отложено в минимуме | закрыто 2026-12-15 (HANDOFF 0f): все 10 алертов ТЗ §9.2 и 4 дашборда ТЗ §9.3 (Benchmark — S5-3) | `platform/grafana` |
-| P6-I1 | `whole_word` (Java regex, без UNICODE) и `keyword_in_text` (Python) могут расходиться на не-ASCII (Zürich, кириллица); R3 делает `crossJoin` статьи на проект (для текущего объёма ок) | `platform/spark/link_rules.py`, coder-2 |
-| P6-I2 | `main()` у `link_entities` (чтение реестра из CH, `rows_out`) не покрыт тестом: нужен JDBC к ClickHouse; проверить на стенде | `platform/spark/link_entities.py` |
+| P6-I1 | закрыто в S6: `(?U)` в `whole_word`, тест сравнивает с `keyword_in_text` на Zürich, München, кириллице | `platform/spark/link_rules.py` |
+| P6-I2 | проверено на стенде в S6: `link_entities` в прогоне `scipulse_etl` — success | `platform/spark/link_entities.py` |
 | S4-live | проверено в H2 (HANDOFF 0c): GitHub и Zenodo API, Schema Registry, `bronze_to_silver` по новым топикам, `DROP PARTITION` в gold v1. Не проверено: `groupBitXor(cityHash64(...))`; релизы GitHub только с первой страницы | стенд владельца (H3) |
 | P7-I1 | закрыто 2026-12-15: пустой `--snapshot-path`, `.` или путь, равный самому `BACKFILL_ROOT`, дают код 2 | `platform/spark/backfill_openalex.py` |
-| P7-I2 | счётчики `bad` и `lines` — аккумуляторы Spark; при повторном выполнении задачи могут посчитаться дважды, порог 1% тогда неточен — записать в runbook | `docs/runbook.md` (tester) |
+| P7-I2 | закрыто в S6: записано в runbook (раздел про счётчики `backfill_openalex`) | `docs/runbook.md` |
 | P7-live | проверено в H4 (HANDOFF 0e): настоящий снапшот (`data/jsonl/works/`), фильтр `topics.id:T10048`, двойной прогон: `written=0`, суммы silver и `dm_research_trends` равны, `approved_by` работает. Найден и исправлен месяц до 1970 в витринах | — |
 | Допущения | закрыто 2026-12-15 (0g): порог роста числа строк 50% и lookback 24 ч подтверждены владельцем | `thresholds.yaml` |
 
@@ -358,3 +461,5 @@ clickhouse postgres kafka schema-registry minio`, затем `up pg-init kafka-i
 3. P2/P4 строят образы: **до** написания Dockerfile проверить на стенде владельца `docker pull` базовых образов (Airflow, Grafana); память профиля `full` ≈ 13,3 ГБ при потолке 15 ГБ.
 4. По готовности S3 попросить владельца живую проверку (сценарии «только на стенде владельца» в плане, раздел 5), затем S4.
 5. Когда владелец скажет: создать PR из ветки `claude/upbeat-goodall-bw07ld` в `main` (описание: суть Волны 2/S3, как для PR #5) и слить.
+
+- 2026-12-17, CI: после 12a786c зелёные go (4), python, dags; spark и contracts падали на Docker Hub (401 из-за учётных данных раннера, затем 429). Добавлен `DOCKER_CONFIG` с пустым конфигом (анонимное скачивание); прогон после этого коммита ещё не проверен. Дальше: проверить CI, временная ветка для красного CI, финальное ревью, чистый стенд и PR/тег по команде владельца.

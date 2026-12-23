@@ -37,3 +37,25 @@ S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] P7-K2. DAG backfill_openalex, steps.sh, том data/backfill | ревью: accept | исп.: coder-2
 - [x] P7-T. Фикстуры tests/fixtures/backfill, тесты | исп.: tester
 - [x] H4. Скачать срез снапшота OpenAlex (один месяц, hep-ex), двойной прогон backfill_openalex, сверка контрольной суммы на стенде | 2026-12-15: срез 2 файла партиции 2026-10-14, 3740 работ T10048, повтор written=0, суммы silver и trends равны; найден и исправлен месяц до 1970 в витринах (HANDOFF 0e)
+
+## Волна 3, S5: нагрузка, chaos, тюнинг (план: docs/plans/wave3-s5-plan.md, утверждён 2026-12-16)
+
+- [x] S5-1a. Генератор loadgen (пейсер, steady/burst, Avro synthetic_event.v1, loadgen_sent_total) | исп.: coder-1 (sonnet), ревью: оркестратор
+- [x] S5-1b. synthetic_queue (группа ch_synthetic по ТЗ §2.3) -> bench_events, дашборд Benchmark | исп.: coder-2 (sonnet)
+- [x] S5-2. Методика docs/benchmarks/methodology.md | исп.: tester (sonnet)
+- [x] S5-3. scripts/bench.py, замер 1k–25k соб/с: насыщения нет, 25k устойчиво, p95 <= 0,9 с; изоляция синтетики OK; время bronze_to_silver; Р-9 (ConsumerLagHigh без ch_synthetic) | исп.: tester, прогон: оркестратор
+- [x] S5-4. scripts/chaos.py, C1–C5 PASS (C3 и C5 со второго прогона; находки: потеря блока Kafka engine при остановке CH, OOM harvester на INSPIRE — исправлен) | исп.: tester, прогон: оркестратор
+- [x] S5-5. kafka_num_consumers 1 -> 3: задержка выше вдвое, оставлено 1
+- [x] S5-6. runbook (нагрузка и chaos), HANDOFF 0i
+
+## Волна 3, S6: хвосты, CI, GH Archive, релиз v1.0 (план: docs/plans/wave3-s6-plan.md, утверждён 2026-12-16)
+
+- [x] S6-T1. Хвосты Go: S3-M1 (CatchUp с маркером транзакции, KeepControlRecords + ReadCommitted), S3-M7 (HARVESTER_DB_MAX_CONNS), C2-I2 (проверка --reason) | исп.: coder-1 (sonnet)
+- [x] S6-C6. Источник gharchive: поток json.gz, фильтр по репозиториям реестра, курсор по часам, кеш с ротацией; живьём 23 ч за 45 с, пик ~15 МиБ, события в live_code_1m | исп.: coder-1, прогон: оркестратор
+- [x] S6-T2. Хвосты Spark/CH/Airflow: P6-I1 (?U), CONSTRAINTS для grafana_ro (проверено на стенде, queryTimeout 50), P2-I1 (секреты только у scheduler, Fernet ротирован, scripts/check_env.py); m8, MERGE OR, S3-M3, S3-M6 были закрыты раньше | исп.: coder-2 (sonnet)
+- [x] S6-K. Потеря блока Kafka engine в C3: 10 прогонов (stop ×5, kill ×5) без потерь, ADR-010 (известное ограничение) | оркестратор
+- [x] S6-B. bronze_to_silver на 10k/100k/630k: найдены и исправлены OOM (окно по NULL arXiv, 2 партиции на батч, cache в куче); 74 / 823 / 4538 с | оркестратор
+- [x] S6-4. CI .github/workflows/ci.yml (go -race, pytest, spark, contracts FULL, dags, e2e по dispatch) | исп.: tester; прогон на GitHub — после пуша
+- [x] S6-D. docs/contracts.md, runbook, ADR-008/009/010, README (EN), отчёт docs/report.md
+- [ ] S6-R. Чистый стенд пройден 2026-12-24 (H1 16/16, e2e, бенч), красный CI на контракте проверен, PR #7 открыт; осталось слияние и тег v1.0
+

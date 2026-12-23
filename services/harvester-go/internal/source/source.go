@@ -90,3 +90,9 @@ func sendRecord(ctx context.Context, out chan<- RawRecord, rec RawRecord) error 
 func sendFatal(ctx context.Context, out chan<- RawRecord, source string, err error) {
 	_ = sendRecord(ctx, out, RawRecord{Source: source, Err: err})
 }
+
+// JobRequirer is an optional interface. A source that returns true has no meaningful general job:
+// without a job from the scheduler the runner starts nothing for it instead of the empty Job{}.
+type JobRequirer interface {
+	RequiresJobs() bool
+}

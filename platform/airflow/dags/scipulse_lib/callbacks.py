@@ -101,3 +101,39 @@ def on_success_callback(context) -> None:
 
 def on_failure_callback(context) -> None:
     _record(context, "failed")
+
+
+_EXISTING_SQL = (
+    "SELECT DISTINCT task_id FROM scipulse.ops_pipeline_runs "
+    "WHERE run_id = {run_id:String} AND dag_id = {dag_id:String} AND startsWith(task_id, {prefix:String}) FORMAT JSONEachRow"
+)
+
+
+def existing_task_ids(run_id: str, dag_id: str, prefix: str) -> set:
+    """task_id строк ops_pipeline_runs этого запуска с данным префиксом (для идемпотентной записи при повторе задачи).
+
+    Ошибка запроса логируется и даёт пустое множество: лучше возможный дубль, чем потеря строки.
+    """
+    try:
+        host = os.environ.get("CLICKHOUSE_HOST", "clickhouse")
+        port = os.environ.get("CLICKHOUSE_HTTP_PORT", "8123")
+        user = os.environ.get("CLICKHOUSE_SPARK_USER", "spark_writer")
+        password = os.environ.get("CLICKHOUSE_SPARK_PASSWORD", "")
+        params = {
+            "query": _EXISTING_SQL,
+            "param_run_id": run_id,
+            "param_dag_id": dag_id,
+            "param_prefix": prefix,
+        }
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        req = urllib.request.Request(
+            f"http://{host}:{port}/?" + urllib.parse.urlencode(params),
+            headers={"Authorization": f"Basic {token}"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=10) as resp:
+            lines = resp.read().decode("utf-8").splitlines()
+        return {json.loads(ln)["task_id"] for ln in lines if ln.strip()}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ops_pipeline_runs lookup failed: %s", exc)
+        return set()

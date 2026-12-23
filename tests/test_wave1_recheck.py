@@ -138,6 +138,10 @@ def test_connect_image_is_built_from_platform_debezium() -> None:
 # --------------------------------------------------------------------------------------
 
 
+# Read by the Go runtime itself, not by service code (S5: GOMEMLIMIT for the harvester, chaos C5 OOM).
+GO_RUNTIME_ENV = {"GOMEMLIMIT", "GOGC", "GOMAXPROCS", "GODEBUG"}
+
+
 @pytest.mark.parametrize(
     "service, module",
     [
@@ -150,7 +154,7 @@ def test_connect_image_is_built_from_platform_debezium() -> None:
 def test_compose_env_is_read_by_service(service: str, module: str) -> None:
     passed = _env_keys(_service(service))
     read = _go_env_tags(REPO_ROOT / module)
-    unread = sorted(passed - read)
+    unread = sorted(passed - read - GO_RUNTIME_ENV)
     assert not unread, f"compose passes {unread} to {service}, but {module} never reads them"
 
 
