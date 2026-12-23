@@ -1,7 +1,29 @@
-# Записка для передачи работы: Волны 1 и 2 приняты и слиты в main (PR #6), Волна 3: S5 сделан, S6 в работе
+# Записка для передачи работы: Волны 1 и 2 приняты и слиты в main (PR #6), Волна 3: S5 и S6 сделаны, PR #7 ждёт слияния
 
 Файл для новой сессии Claude (и для людей). Читать вместе с `CLAUDE.md` (паттерн агентов), `README.md`,
 `scipulse_part1_agents_plan.md`, `docs/plans/wave2-plan.md` (утверждённый план Волны 2) и `docs/reviews/wave2-s3-round*.md`.
+
+## 0k. Итоги на 2026-12-24: приёмка v1.0 на чистом стенде пройдена, PR #7 открыт (читать первым, затем 0j, 0i ... 0)
+
+- **README** переписан только на английском (для резюме): бейджи, Highlights, схема Mermaid, свёрнутая карта кода по файлам,
+  стек, замеры, быстрый старт. Коммит `838dd72`.
+- **PR #7** (`claude/upbeat-goodall-bw07ld` → `main`): CI зелёный (16 проверок), Auto-fix включён. Слияние и тег `v1.0` — по команде владельца.
+- **Красный CI проверен:** временная ветка без поля `title` в `paper.v1.avsc` уронила `contracts` (3 subject,
+  `READER_FIELD_MISSING_DEFAULT_VALUE`), а также pytest, Go `common-go` и Spark; ветка удалена.
+- **Docker Desktop не стартовал:** сломанные AF_UNIX-сокеты от 16.12 в `%LOCALAPPDATA%\Docker\run` (ошибка 1920, не удаляются ни
+  `Remove-Item`, ни `fsutil`). Помогло переименование папки `run` владельцем. Кнопку «Reset to factory defaults» не нажимать.
+- **Чистый стенд** (`make nuke` по команде владельца, рецепты `Makefile` вручную, `make` на стенде нет):
+  - первый прогон H1: 13/16. Connect на холодном старте поднимался 161 с при окне healthcheck 150 с, поэтому `up --wait` упал,
+    `connect-init` и harvester не стартовали, Grafana ещё не была готова; сид падал из-за Git Bash (`/r/...` → `R:/...`).
+    Исправлено: `start_period: 120s` у `connect` (`docker-compose.yml`), `MSYS_NO_PATHCONV=1` и `pwd -W` в `scripts/h1_live_check.sh`;
+  - повторно `nuke` и H1: **16/16 PASS** за 15 мин; оба прогона `scipulse_etl` `success`, 22 задачи `success` в `ops_pipeline_runs`;
+    витрины `dm_research_trends` 5, `dm_hep_software_impact` 4, `live_papers_1m` 9; 10 правил Grafana `ok`, все `inactive`;
+  - `make e2e` (офлайн-сбор + 8 шагов Spark): все шаги с кодом 0, 737 с;
+  - короткий бенчмарк (`--steps 1000,5000,10000 --duration 30`): без насыщения, p95 506 / 536 / 543 мс, max lag 82 / 1160 / 3460.
+- В Git Bash для `docker ... run ... bash /opt/etl/steps.sh` нужен `MSYS_NO_PATHCONV=1`, иначе путь внутри контейнера переписывается.
+- Тестовый venv в scratchpad сломался (pytest не импортируется); пересоздан как `venv2`.
+
+Осталось: слияние PR #7 и тег `v1.0` по команде владельца; видео записывает владелец.
 
 ## 0j. Итоги на 2026-12-17: S6, часть 1 — хвосты, GH Archive, CI, C3, большой объём (читать первым, затем 0i, 0h ... 0)
 

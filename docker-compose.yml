@@ -301,6 +301,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 15
+      # Холодный старт после make nuke на Windows (сборки идут параллельно): REST поднялся через 161 с,
+      # а окно 15 × 10 с = 150 с. Неудачи в start_period не считаются.
+      start_period: 120s
 
   connect-init:
     image: curlimages/curl:8.10.1

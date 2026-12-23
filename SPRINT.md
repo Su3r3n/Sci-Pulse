@@ -56,6 +56,6 @@ S4 срез 3: спека docs/plans/wave2-s4-spec-part3.md
 - [x] S6-K. Потеря блока Kafka engine в C3: 10 прогонов (stop ×5, kill ×5) без потерь, ADR-010 (известное ограничение) | оркестратор
 - [x] S6-B. bronze_to_silver на 10k/100k/630k: найдены и исправлены OOM (окно по NULL arXiv, 2 партиции на батч, cache в куче); 74 / 823 / 4538 с | оркестратор
 - [x] S6-4. CI .github/workflows/ci.yml (go -race, pytest, spark, contracts FULL, dags, e2e по dispatch) | исп.: tester; прогон на GitHub — после пуша
-- [ ] S6-D. docs/contracts.md, runbook, ADR-008/009/010 — готово; README и отчёт docs/report.md — в работе
-- [ ] S6-R. Финальное ревью, проверка на чистом стенде (make nuke && make up-full — по команде владельца), PR в main, тег v1.0
+- [x] S6-D. docs/contracts.md, runbook, ADR-008/009/010, README (EN), отчёт docs/report.md
+- [ ] S6-R. Чистый стенд пройден 2026-12-24 (H1 16/16, e2e, бенч), красный CI на контракте проверен, PR #7 открыт; осталось слияние и тег v1.0
 
