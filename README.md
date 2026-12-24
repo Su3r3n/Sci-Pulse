@@ -10,7 +10,7 @@
 **An event-driven data platform that tracks scientific publications and the open-source software behind them.**
 
 SciPulse follows high-energy-physics software projects (ROOT, Rucio, XRootD and any project you register) and
-answers questions like *"which papers cite this project?"*, *"how active is its code base?"* and *"what is trending
+answers questions like *"which papers mention this project?"*, *"how active is its code base?"* and *"what is trending
 in the field this month?"*. It harvests six public sources, streams everything through Kafka with schema-checked
 Avro contracts, builds an Apache Iceberg lakehouse with Spark, and serves analytical marts from ClickHouse to
 Grafana: a real-time path in seconds and a batch path orchestrated by Airflow.
@@ -21,19 +21,21 @@ chaos-tested and verified end to end on a clean stack.
 ## Highlights
 
 - **Streaming and batch in one system.** Live events reach ClickHouse through the Kafka engine within seconds;
-  the batch path (bronze → silver → gold) recomputes the same numbers, and a daily reconciliation job compares the two.
+  the batch path (bronze → silver → gold) builds the analytical marts, and a daily reconciliation job compares
+  real-time and batch paper counts.
 - **Contracts first.** Seven Avro schemas in Schema Registry; CI rejects any change that breaks compatibility.
-  Every Kafka topic has exactly one writer, and services never call each other directly.
+  Every store has exactly one writer, and services exchange data through Kafka.
 - **Change data capture.** The Go registry API writes to Postgres; Debezium streams the changes to Kafka and
   ClickHouse keeps an up-to-date replica of the registry.
-- **Reliable ingestion.** The Go harvester uses Kafka transactions (read-committed consumers), per-source cursors,
+- **Reliable ingestion.** The Go harvester uses an idempotent Kafka producer (`acks=all`), per-source cursors,
   rate limiting and retries. Invalid records go to a dead-letter queue with reason codes and can be replayed.
 - **Data quality as a gate.** Airflow stops the pipeline when uniqueness, value-range, referential (orphan) or
   row-count checks fail. Accepting an expected change needs an explicit, audited approval.
 - **Observability.** Prometheus metrics in every service, 5 Grafana dashboards and 10 alert rules whose thresholds
   come from the benchmark.
 - **Tested under failure.** A Go load generator and five chaos scenarios (Kafka, Kafka Connect, ClickHouse, a Spark
-  job and the harvester stopped or killed mid-run); the ClickHouse outage was repeated 10 times without data loss.
+  job and the harvester stopped or killed mid-run); the one block loss
+  found this way is documented with its detection and repair ([ADR-010](docs/adr/ADR-010-kafka-engine-at-least-once.md)).
 - **Documented decisions.** 11 architecture decision records (ADRs), a runbook for incidents and a CI pipeline for
   Go, Python, Spark, contracts and DAGs.
 
@@ -85,7 +87,7 @@ flowchart TB
         RUN --> SRC["source/<br/>openalex · arxiv · inspire<br/>github · zenodo · gharchive"]
         RUN --> PIPE["pipeline/<br/>mapper_* · validator.go"]
         RUN --> ST["state/postgres.go<br/>cursors and locks"]
-        RUN --> SINK["sink.go<br/>Kafka transactions"]
+        RUN --> SINK["sink.go<br/>idempotent producer"]
         MAIN --> REP["replay/replay.go<br/>replay-dlq: DLQ → raw"]
     end
 
@@ -155,7 +157,7 @@ Measured on a laptop (Windows, Docker Desktop, 12 CPU, 23.5 GB RAM).
 | --- | --- |
 | Real-time path throughput | 1,000–25,000 events/s without saturation, p95 end-to-end latency up to 0.9 s ([benchmark](docs/benchmarks/bench.md)) |
 | Batch `bronze_to_silver` | 10k / 100k / 630k papers in 74 s / 823 s / 76 min in a 2 GB Spark container |
-| Chaos scenarios C1–C5 | all passed; ClickHouse stop and kill repeated 10 times, no events lost, recovery in 69–79 s ([chaos](docs/benchmarks/chaos.md)) |
+| Chaos scenarios C1–C5 | all pass the recovery criteria. The first ClickHouse stop lost about 1,000 events; 11 later runs lost none, with ClickHouse back in 69–79 s ([chaos](docs/benchmarks/chaos.md)) |
 | GH Archive | 23 hourly dumps processed in 45 s with about 15 MB of harvester memory |
 | Tests | 500+ pytest tests (unit, Spark and live integration) plus Go tests in four modules |
 
