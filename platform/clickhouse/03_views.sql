@@ -147,7 +147,8 @@ ORDER BY ts DESC;
 -- 4. Ops Views (алерты и дашборд pipeline-health)
 -- =============================================================================
 
--- Строки последнего run_id (по started_at) для каждого dag_id.
+-- Последняя попытка каждой задачи в последнем run_id (по started_at) для каждого dag_id. Повтор задачи в том же
+-- запуске (airflow tasks clear) пишет новую строку, поэтому прежняя failed не должна держать алерт EtlRunFailed.
 CREATE OR REPLACE VIEW v_etl_last_run AS
 SELECT *
 FROM ops_pipeline_runs
@@ -155,7 +156,9 @@ WHERE (dag_id, run_id) IN (
   SELECT dag_id, argMax(run_id, started_at)
   FROM ops_pipeline_runs
   GROUP BY dag_id
-);
+)
+ORDER BY started_at DESC, finished_at DESC
+LIMIT 1 BY dag_id, run_id, task_id;
 
 -- Строки последнего run_id (по ts) для каждого suite.
 CREATE OR REPLACE VIEW v_dq_last_run AS

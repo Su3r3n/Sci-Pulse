@@ -41,8 +41,8 @@ ENV KAFKA_OPTS="-javaagent:/kafka/jmx/jmx_prometheus_javaagent.jar=9404:/kafka/j
 # read-only bind mount.
 RUN mkdir -p /secrets && chmod 700 /secrets && chown kafka:kafka /secrets
 
-COPY scipulse-connect-entrypoint.sh /usr/local/bin/scipulse-connect-entrypoint.sh
-RUN chmod 755 /usr/local/bin/scipulse-connect-entrypoint.sh
+COPY scipulse-connect-entrypoint.sh connect-task-watchdog.sh /usr/local/bin/
+RUN chmod 755 /usr/local/bin/scipulse-connect-entrypoint.sh /usr/local/bin/connect-task-watchdog.sh
 
 USER kafka
 
