@@ -114,6 +114,24 @@ def test_null_repo_name_and_negative_metrics_fail(spark, thresholds):
         assert failed and all(n.startswith("range:") for n in failed), (kw, failed)
 
 
+@pytest.mark.parametrize("tag", [None, "", "  "])
+def test_release_without_tag_fails(spark, thresholds, tag):
+    """ТЗ §8.3: у релиза есть tag."""
+    tables = _tables(spark, releases=[("o/r", tag, None, TS, False, TS)])
+    assert _failed(_run(spark, tables, thresholds)) == {"not_empty:tag@silver_releases"}
+
+
+@pytest.mark.parametrize(
+    "published,ok",
+    [(datetime(2026, 12, 1, 23, 59), True), (datetime(2026, 12, 2), False), (None, True)],
+)
+def test_release_date_not_in_future(spark, thresholds, published, ok):
+    """ТЗ §8.3: дата релиза не в будущем; черновик без даты не нарушение."""
+    tables = _tables(spark, releases=[("o/r", "v1", None, published, False, TS)])
+    results = dq_run.run_suite(spark, "silver_code", tables, thresholds, {}, today=date(2026, 12, 1))
+    assert _failed(results) == (set() if ok else {"range:published_at<=today@silver_releases"})
+
+
 def test_load_table_maps_code_tables_to_lake_silver(spark):
     import common
 

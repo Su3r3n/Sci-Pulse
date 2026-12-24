@@ -52,6 +52,18 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
    - Если команда упала после удаления часа, повторить `--repair` для того же часа: stage сохраняется.
 3. Повторная сверка окна: `S /opt/spark/jobs/reconcile.py --window 'S..E'`, статус часа должен стать `ok`.
 
+## CDC стоит: задача Debezium в состоянии FAILED
+
+Признак: алерт `CdcDisconnected`, правки реестра не видны в `v_projects_current`, контейнер `connect` при этом `healthy`.
+Обычная причина: Postgres ещё запускался, когда задача к нему обратилась (перезапуск Docker). Слот репликации хранит позицию,
+правки не теряются.
+
+1. `connect-task-watchdog.sh` в контейнере `connect` раз в 30 с сам перезапускает упавшие задачи; в логе строка
+   `connect-task-watchdog: registry-postgres has a FAILED connector or task, restarting`.
+2. Если строка повторяется, причина постоянная: смотреть `trace` в
+   `curl -s http://127.0.0.1:8083/connectors/registry-postgres/status`, исправить, задача поднимется сама.
+3. Перезапуск вручную: `curl -s -X POST "http://127.0.0.1:8083/connectors/registry-postgres/restart?includeTasks=true&onlyFailed=true"`.
+
 ## Бэкфилл OpenAlex из снапшота
 
 Снапшот CC0 обновляется раз в квартал, без ключа: `https://openalex.s3.amazonaws.com/` (с 2026 года works лежат в
@@ -87,9 +99,9 @@ Spark, Iceberg, ClickHouse; смотреть лог задачи).
 
 События GitHub за час (`code_event.v1` в `raw.code.events`). Подробности и таблица источников: `docs/sources.md`.
 
-1. **Включение.** `gharchive` не входит в `--sources` по умолчанию: добавить явно, например
-   `--sources openalex,arxiv,inspire,github,zenodo,gharchive`. Настройки через env harvester (`.env`):
-   `GHARCHIVE_BASE_URL` (`https://data.gharchive.org`), `GHARCHIVE_INITIAL_LOOKBACK` (24h), `GHARCHIVE_MAX_HOURS_PER_PASS` (6),
+1. **Включение.** Демон и DAG собирают `gharchive` вместе с остальными (`SCIPULSE_SOURCES` в `.env`); при ручном запуске
+   команды `harvester` его нужно указать в `--sources`. Настройки harvester; из `.env` compose передаёт только `GHARCHIVE_MAX_HOURS_PER_PASS`:
+   `GHARCHIVE_BASE_URL` (`https://data.gharchive.org`), `GHARCHIVE_INITIAL_LOOKBACK` (24h), `GHARCHIVE_MAX_HOURS_PER_PASS` (6, в compose 48: при суточном сборе нужно не меньше 24),
    `GHARCHIVE_SPEED` (0: без пауз, 60: час событий за минуту), `GHARCHIVE_CACHE_RETENTION` (48h).
 2. **Курсор** — `harvest_cursors(source='gharchive', scope='global')`, значение `YYYY-MM-DD-HH`; двигается на час только
    после подтверждения Kafka всех событий часа. Повтор часа безопасен: дубли снимает `MERGE` по `event_id`.
@@ -166,7 +178,7 @@ curl -s -X DELETE http://127.0.0.1:8084/api/v1/stress-test                      
 - **C3 (ClickHouse остановлен) может потерять блок Kafka engine** (~1 с потока; один раз из 12 прогонов, ADR-010): после
   старта ClickHouse проверить сверку за окно сбоя (`steps.sh reconcile --window 'S..E'`, статусы в `ops_reconciliation`)
   и при `loss`/`duplicate` выполнить `--repair` по часу (раздел 3).
-- harvester держит `GOMEMLIMIT=96MiB` при `mem_limit 128m`; если живой проход снова получит OOM (код 137), уменьшить
+- harvester держит `GOMEMLIMIT=192MiB` при `mem_limit 256m` (шесть источников собираются параллельно); если живой проход снова получит OOM (код 137), уменьшить
   `HARVESTER_BATCH_MAX_BYTES` (8 МБ по умолчанию) или `INSPIRE_PAGE_SIZE`.
 - Бенчмарк пишет до 1,25 млн событий на ступень в `load.synthetic` и `bench_events` (TTL 1 день): после длинных серий место
   освобождается само через сутки.

@@ -19,8 +19,9 @@
   решение владельца 2026-12-15). Проект без keywords задачи INSPIRE не получает; для общей задачи берётся `INSPIRE_DEFAULT_QUERY`.
 - Ключ Kafka у INSPIRE: DOI, если он есть, иначе `inspire:<control_number>`.
 - Записи с ошибкой разбора или валидации уходят в `dlq.papers` (см. `internal/pipeline`).
-- `github` и `zenodo` не входят в `--sources` по умолчанию: их включают явно (`--sources openalex,arxiv,inspire,github,zenodo`)
-  после проверки на живом API. Записи идут в `raw.code.github` (subject `raw.code.github-<имя записи>`, два типа: `RepoSnapshot`
+- Демон и DAG `scipulse_etl` собирают все шесть источников; список меняет `SCIPULSE_SOURCES` в `.env` (один на обоих).
+  У самой команды `harvester` без `--sources` остаются `openalex,arxiv,inspire`: так работают `make e2e` и ручные запуски.
+- `github` и `zenodo`: записи идут в `raw.code.github` (subject `raw.code.github-<имя записи>`, два типа: `RepoSnapshot`
   и `Release`) и `raw.code.zenodo`; ошибки уходят в `dlq.code`. Ключ Kafka: `repo_full_name` у github, `record_doi` у zenodo.
 - Заголовок `If-None-Match` у github ставится, только если в `http_etags` есть ETag и в живом кеше лежит тело ответа.
   На 304 тело берётся из кеша и выдаётся заново с новой датой загрузки, поэтому снапшот получается ежедневным.

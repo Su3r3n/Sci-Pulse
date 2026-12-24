@@ -10,12 +10,17 @@ from scipulse_lib.callbacks import existing_task_ids, insert_rows
 
 log = logging.getLogger(__name__)
 
-DEFAULT_SOURCES = "openalex,arxiv,inspire"
+DEFAULT_SOURCES = "openalex,arxiv,inspire,github,zenodo,gharchive"
 _PROBE_URLS = {
     "openalex": "https://api.openalex.org/works?per-page=1",
     "arxiv": "https://export.arxiv.org/api/query?search_query=all:test&max_results=1",
     "inspire": "https://inspirehep.net/api/literature?size=1&fields=control_number",
+    "github": "https://api.github.com/rate_limit",  # не расходует лимит запросов
+    "zenodo": "https://zenodo.org/api/records?size=1",
+    "gharchive": "https://data.gharchive.org/2015-01-01-15.json.gz",  # HEAD: файл не скачивается
 }
+_PROBE_METHODS = {"gharchive": "HEAD"}
+_PROBE_TIMEOUT_S = 30  # Zenodo отвечает 3-30 с
 
 
 def _flag(v) -> bool:
@@ -73,8 +78,9 @@ def http_probe(src: str) -> bool:
     if url is None:
         return False
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "scipulse-airflow/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": "scipulse-airflow/1.0"},
+                                     method=_PROBE_METHODS.get(src, "GET"))
+        with urllib.request.urlopen(req, timeout=_PROBE_TIMEOUT_S) as r:
             return 200 <= r.status < 300
     except Exception:  # noqa: BLE001
         return False
@@ -94,7 +100,7 @@ def tcp_ok(url: str, default_port: int) -> bool:
 
 def run(**context) -> list[str]:
     """Вызов из PythonOperator: кандидаты из SCIPULSE_SOURCES, Kafka и SR проверяются по TCP."""
-    candidates = [s.strip() for s in os.environ.get("SCIPULSE_SOURCES", DEFAULT_SOURCES).split(",") if s.strip()]
+    candidates = [s.strip() for s in (os.environ.get("SCIPULSE_SOURCES") or DEFAULT_SOURCES).split(",") if s.strip()]
     brokers = os.environ.get("KAFKA_BROKERS", "kafka:9092").split(",")[0]
     sr = os.environ.get("SCHEMA_REGISTRY_URL", "http://schema-registry:8081")
     dag_run = context.get("dag_run")

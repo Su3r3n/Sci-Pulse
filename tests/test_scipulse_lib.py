@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import importlib
+import re
 import socket
 import sys
 import threading
@@ -306,3 +307,45 @@ def test_check_sources_skipped_rows_are_not_duplicated_on_retry(cs_mod, online, 
     for _ in range(2):
         assert cs_mod.check_sources(list(CANDIDATES), probe, _Flag(True), _Flag(True), run_id="r1") == ["openalex", "inspire"]
     assert [r["task_id"] for r in online] == ["check_sources:arxiv"]
+
+
+ALL_SOURCES = ["openalex", "arxiv", "inspire", "github", "zenodo", "gharchive"]
+
+
+class _Resp:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_run_collects_all_six_sources_by_default(cs_mod, online, monkeypatch):
+    """В1 финального ревью: github, zenodo и gharchive отбрасывались как недоступные, потому что не имели адреса проверки."""
+    import urllib.request
+
+    requests = {}
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: requests.update({req.full_url: req.get_method()}) or _Resp())
+    monkeypatch.setattr(cs_mod, "tcp_ok", lambda *a: True)
+    for value in (None, ""):  # пустая строка из compose равна значению по умолчанию
+        monkeypatch.delenv("SCIPULSE_SOURCES", raising=False)
+        if value is not None:
+            monkeypatch.setenv("SCIPULSE_SOURCES", value)
+        assert cs_mod.run() == ALL_SOURCES
+    assert online == [], "ни один источник не пропущен"
+    assert [m for u, m in requests.items() if "gharchive" in u] == ["HEAD"], "часовой файл не скачивается"
+
+
+def test_run_respects_configured_sources(cs_mod, online, monkeypatch):
+    monkeypatch.setenv("SCIPULSE_SOURCES", "arxiv, github")
+    monkeypatch.setattr(cs_mod, "tcp_ok", lambda *a: True)
+    monkeypatch.setattr(cs_mod, "http_probe", lambda src: True)
+    assert cs_mod.run() == ["arxiv", "github"]
+
+
+def test_compose_gives_daemon_and_dag_the_same_default_sources(cs_mod):
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    defaults = re.findall(r"\$\{SCIPULSE_SOURCES:-([^}]*)\}", compose)
+    assert defaults == [cs_mod.DEFAULT_SOURCES] * 2 == [",".join(ALL_SOURCES)] * 2

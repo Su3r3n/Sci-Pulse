@@ -18,4 +18,7 @@ umask 077
   printf 'password=%s\n' "$(escape "$DEBEZIUM_DB_PASSWORD")"
 } > /secrets/debezium.properties
 
+# Restarts tasks that Debezium leaves FAILED (for example when Postgres was still starting).
+/usr/local/bin/connect-task-watchdog.sh &
+
 exec /docker-entrypoint.sh "$@"
