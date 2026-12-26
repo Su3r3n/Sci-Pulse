@@ -58,6 +58,9 @@ x-airflow-common: &airflow-common
     KAFKA_BROKERS: kafka:9092
     SCHEMA_REGISTRY_URL: http://schema-registry:8081
     HARVESTER_MODE: ${HARVESTER_MODE:---offline}
+    SCIPULSE_SOURCES: ${SCIPULSE_SOURCES:-openalex,arxiv,inspire,github,zenodo,gharchive}
+    # Сбор идёт раз в сутки: за проход нужно не меньше 24 часовых файлов, иначе курсор GH Archive отстаёт всё сильнее.
+    GHARCHIVE_MAX_HOURS_PER_PASS: ${GHARCHIVE_MAX_HOURS_PER_PASS:-48}
     HARVESTER_METRICS_ADDR: ":18082"
     HARVESTER_CACHE_DIR: /opt/airflow/data/cache
     OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
@@ -542,10 +545,12 @@ services:
       dockerfile: services/harvester-go/Dockerfile
     profiles: ["core"]
     restart: unless-stopped
-    mem_limit: 128m
+    # Источники собираются параллельно: один живой INSPIRE занимал до 93 МБ, с шестью источниками 128m мало.
+    mem_limit: 256m
     # Демо по умолчанию читает только фикстуры data/cache (без обхода живого arXiv/OpenAlex).
     # Онлайн-сбор: HARVESTER_MODE=run в .env (нужны HARVESTER_POLL_INTERVAL и, для платного плана, OPENALEX_SORT).
-    command: ["${HARVESTER_MODE:---offline}"]
+    # Источники: SCIPULSE_SOURCES в .env, один список для демона и DAG scipulse_etl.
+    command: ["${HARVESTER_MODE:---offline}", "--sources", "${SCIPULSE_SOURCES:-openalex,arxiv,inspire,github,zenodo,gharchive}"]
     networks: [scipulse]
     ports:
       - "127.0.0.1:8082:8082"
@@ -565,16 +570,18 @@ services:
       # M1: harvester читает HARVESTER_DB_DSN (курсоры, ETag, бюджет живут в Postgres).
       HARVESTER_DB_DSN: postgres://${HARVESTER_DB_USER:-harvester_app}:${HARVESTER_DB_PASSWORD:-harvester_dev_pass}@postgres:5432/${HARVESTER_DB:-harvester}?sslmode=disable
       HARVESTER_METRICS_ADDR: ":8082"   # m3: порт /healthz и /metrics
-      # S5 chaos C5: живой проход INSPIRE держал память у mem_limit 128m (страница с авторами коллабораций ~1 МБ на статью);
+      # S5 chaos C5: живой проход INSPIRE держал память у прежнего mem_limit 128m (страница с авторами коллабораций ~1 МБ на статью);
       # мягкий лимит Go заставляет GC собирать раньше, чем контейнер упрётся в cgroup и получит OOM-kill.
-      GOMEMLIMIT: ${HARVESTER_GOMEMLIMIT:-96MiB}
+      GOMEMLIMIT: ${HARVESTER_GOMEMLIMIT:-192MiB}
       KAFKA_BROKERS: kafka:9092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
       OPENALEX_EMAIL: ${OPENALEX_EMAIL:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       OPENALEX_SORT: ${OPENALEX_SORT:-publication_date}   # updated_date работает только на платном плане OpenAlex
+      # При другом интервале поправить пороги SourceStale, NoNewPapers и MartStale (ADR-008, дополнение).
       HARVESTER_POLL_INTERVAL: ${HARVESTER_POLL_INTERVAL:-24h}
+      GHARCHIVE_MAX_HOURS_PER_PASS: ${GHARCHIVE_MAX_HOURS_PER_PASS:-48}
     volumes:
       - ./data/cache:/app/data/cache
     healthcheck:

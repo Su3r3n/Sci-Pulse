@@ -2,7 +2,8 @@
 
 Suites (ТЗ §8.3):
   silver_papers  error - not-null, uniqueness, date range, DOI pattern, citations >= 0, row count vs the last successful run
-  silver_code    error - unique keys, not-null repo_full_name, metrics >= 0 for the code tables
+  silver_code    error - unique keys, not-null repo_full_name, metrics >= 0 for the code tables; a release has a tag
+                 and is not dated in the future
   silver_links   error - paper_repo_links and _review: confidence range, rule set, FK to silver_papers, name pattern,
                  unique key, threshold side (>= 0.7 links, < 0.7 review), review_status set (no row-count baseline)
   gold_post      warn  - last closed month has papers, gold sum equals silver count
@@ -208,6 +209,12 @@ def _silver_code_checks(tables, thresholds, prev_rows, today, since=None):
     for table, df in (("silver_repos", repos), ("silver_releases", releases)):
         nulls = df.filter(F.col("repo_full_name").isNull()).count()
         out.append((f"not_null:repo_full_name@{table}", nulls == 0, f"nulls={nulls}"))
+    # ТЗ §8.3: у релиза есть tag, дата релиза не в будущем (UTC). У черновика published_at бывает NULL: это не нарушение.
+    no_tag = releases.filter(F.col("tag").isNull() | (F.trim(F.col("tag")) == "")).count()
+    out.append(("not_empty:tag@silver_releases", no_tag == 0, f"empty={no_tag}"))
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    future = releases.filter(F.col("published_at") >= F.lit(tomorrow).cast("timestamp")).count()
+    out.append(("range:published_at<=today@silver_releases", future == 0, f"future={future} before={tomorrow}"))
     for col in ("stars", "forks", "open_issues"):
         negative = repos.filter(F.col(col) < 0).count()
         out.append((f"range:{col}>=0", negative == 0, f"negative={negative}"))

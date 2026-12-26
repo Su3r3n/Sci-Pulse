@@ -27,7 +27,7 @@
 
 - Пропускная способность: 1 000-25 000 соб/с без насыщения, p95 ≤ 0,9 с ([bench.md](benchmarks/bench.md)).
 - `bronze_to_silver`: 10k / 100k / 630k статей за 74 / 823 / 4 538 с (там же).
-- Chaos C1-C5: PASS; C3 ×10 без потерь ([chaos.md](benchmarks/chaos.md)).
+- Chaos C1-C5: PASS; первый прогон C3 потерял около 1 000 событий, 11 следующих — без потерь; причина и сверка в [ADR-010](adr/ADR-010-kafka-engine-at-least-once.md) ([chaos.md](benchmarks/chaos.md)).
 - Свежесть CDC: p95 около 1,5 с при цели < 2 с.
 - Точность связей: R1 1,00 (5 пар), R3 0,91 (43 пары), всего 0,92 на 48 парах; R2 n/a ([links-precision.md](benchmarks/links-precision.md)).
 
@@ -70,4 +70,4 @@
    открыть дашборд Benchmark: графики rate, lag `ch_synthetic`, задержка p50/p95/p99.
 4. **Сбой (0:35-0:50).** `python scripts/chaos.py --only C3` (ClickHouse останавливается на 60 с); на Benchmark видно паузу в
    `bench_events`, затем восстановление.
-5. **Итог (0:50-1:00).** Открыть `docs/benchmarks/chaos.md`: C3 PASS, потерь нет; показать дашборд Pipeline Health (DQ и сверка).
+5. **Итог (0:50-1:00).** Открыть `docs/benchmarks/chaos.md`: C3 PASS; сказать, что первый прогон потерял около 1 000 событий, а 11 следующих потерь не дали; показать дашборд Pipeline Health (DQ и сверка).

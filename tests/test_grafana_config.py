@@ -210,11 +210,11 @@ def _rule_query(title: str) -> tuple:
 
 
 def test_deferred_alerts_follow_spec_table():
-    """SourceStale, NoNewPapers, EtlRunFailed: запросы и пороги из таблицы ТЗ §9.2 / спеки round3."""
+    """SourceStale, NoNewPapers, EtlRunFailed: запросы из ТЗ §9.2, пороги 26 ч под суточный сбор (ADR-008, дополнение 1)."""
     assert _rule_query("SourceStale") == (
-        "prometheus", "time() - harvester_last_success_timestamp_seconds", {"type": "gt", "params": [7200]})
+        "prometheus", "time() - harvester_last_success_timestamp_seconds", {"type": "gt", "params": [93600]})
     assert _rule_query("NoNewPapers") == (
-        "prometheus", 'sum(increase(kafka_topic_partition_current_offset{topic=~"raw\\\\.papers\\\\..*"}[6h]))',
+        "prometheus", 'sum(increase(kafka_topic_partition_current_offset{topic=~"raw\\\\.papers\\\\..*"}[26h]))',
         {"type": "lt", "params": [1]})
     assert _rule_query("EtlRunFailed") == ("clickhouse", Q_ETL_RUN_FAILED, {"type": "gt", "params": [0]})
 
@@ -478,6 +478,27 @@ def test_etl_last_run_only_latest_run_per_dag(local_ch):
     assert _scalar(local_ch, Q_ETL_RUN_FAILED) == 0
     local_ch.q(ins + "('rC','scipulse_etl','harvest',now()-60,now()-30,30,'failed',0)")
     assert _scalar(local_ch, Q_ETL_RUN_FAILED) == 1
+
+
+def test_etl_run_failed_clears_after_successful_retry_in_same_run(local_ch):
+    """airflow tasks clear: успешный повтор в том же run_id гасит алерт, новое падение снова его поднимает."""
+    ins = "INSERT INTO scipulse.ops_pipeline_runs VALUES "
+    local_ch.q(ins + "('rX','retry_dag','dq_silver',now()-300,now()-290,10,'failed',0),"
+                     "('rX','retry_dag','harvest',now()-400,now()-390,10,'success',5)")
+    q = "SELECT count() FROM scipulse.v_etl_last_run WHERE dag_id='retry_dag' AND status='failed'"
+    assert local_ch.q(q) == "1"
+    local_ch.q(ins + "('rX','retry_dag','dq_silver',now()-100,now()-90,10,'success',1)")
+    assert local_ch.q(q) == "0"
+    assert local_ch.q("SELECT count() FROM scipulse.v_etl_last_run WHERE dag_id='retry_dag'") == "2"
+    local_ch.q(ins + "('rX','retry_dag','dq_silver',now()-50,now()-40,10,'failed',0)")
+    assert local_ch.q(q) == "1"
+
+
+def test_mart_stale_daily_threshold_ignores_empty_marts():
+    _, sql, cond = _rule_query("MartStale")
+    assert "INTERVAL 26 HOUR" in sql and "MINUTE" not in sql
+    assert "toUnixTimestamp(fresh_at) > 0" in sql, "пустая витрина (1970 год) не должна поднимать алерт"
+    assert cond == {"type": "gt", "params": [0]}
 
 
 def test_recon_24h_uses_final_and_window(local_ch):

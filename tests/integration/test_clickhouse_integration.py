@@ -331,6 +331,7 @@ def seeded():
     _insert("ops_pipeline_runs", [
         run("r_old", "a", now - timedelta(hours=3), "success"),
         run("r_old", "b", now - timedelta(hours=3), "success"),
+        run("r_new", "a", now - timedelta(hours=2), "failed"),  # повтор ниже в том же запуске перекрывает падение
         run("r_new", "a", now - timedelta(hours=1), "success"),
         run("r_new", "b", now - timedelta(hours=1), "failed"),
     ])
