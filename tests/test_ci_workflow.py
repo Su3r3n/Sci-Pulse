@@ -23,7 +23,7 @@ def _steps_text(job: str) -> str:
 
 
 def test_all_jobs_present() -> None:
-    assert {"go", "python", "spark", "contracts", "dags", "e2e"} <= set(JOBS)
+    assert {"go", "registry-sql", "python", "spark", "contracts", "dags", "e2e"} <= set(JOBS)
 
 
 def test_triggers() -> None:
@@ -45,6 +45,28 @@ def test_go_matrix_and_checks() -> None:
     setup = next(s for s in JOBS["go"]["steps"] if "setup-go" in str(s.get("uses")))
     assert setup["with"]["go-version-file"] == "go.work"
     assert (REPO_ROOT / "go.work").is_file()
+
+
+def test_registry_sql_job_runs_postgres_tests() -> None:
+    """В3 финального ревью: SQL реестра проверяется на настоящем Postgres, а не только на подставном репозитории."""
+    text = _steps_text("registry-sql")
+    assert "up -d --wait postgres" in text
+    src = (REPO_ROOT / "services/registry-go/cmd/registry/postgres_test.go").read_text(encoding="utf-8")
+    env = re.search(r'testDSNEnv = "(\w+)"', src).group(1)
+    assert f"export {env}=" in text, "без переменной тесты молча пропустятся"
+    assert "-run '^TestPostgres'" in text
+    assert len(re.findall(r"^func TestPostgres\w+\(t \*testing\.T\)", src, re.M)) >= 5
+
+
+def test_e2e_checks_cdc_before_the_slice() -> None:
+    """В4 финального ревью: реестр заполняется, а CDC проверяется до сборки витрин."""
+    text = _steps_text("e2e")
+    order = [text.index(x) for x in ("run --rm connect-init", "run --rm ch-init", "make seed", "measure_cdc_latency.py", "make e2e", "sum(linked_papers)")]
+    assert order == sorted(order)
+
+
+def test_manual_run_is_not_cancelled_by_push() -> None:
+    assert "github.event_name" in WF["concurrency"]["group"]
 
 
 def test_python_job_runs_pytest_tests_with_go() -> None:
@@ -87,7 +109,7 @@ def test_e2e_only_on_dispatch_and_reduced_compose() -> None:
 
 
 def test_other_jobs_not_gated_to_dispatch() -> None:
-    for name in ("go", "python", "spark", "contracts", "dags"):
+    for name in ("go", "registry-sql", "python", "spark", "contracts", "dags"):
         assert "if" not in JOBS[name] or "workflow_dispatch" not in str(JOBS[name]["if"])
 
 

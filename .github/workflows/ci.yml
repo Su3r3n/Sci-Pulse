@@ -16,7 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # event_name: push в ту же ветку не должен отменять запущенный вручную e2e.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,6 +51,33 @@ jobs:
       - name: go test -race
         working-directory: ${{ matrix.module }}
         run: go test -race -count=1 ./...
+
+  registry-sql:
+    name: registry-sql (API реестра на настоящем Postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            services/*/go.sum
+      # Postgres из compose: та же версия и wal_level, что на стенде.
+      - name: Postgres
+        run: |
+          cp .env.example .env
+          for i in 1 2 3 4 5; do docker compose --profile core pull postgres && break; [ "$i" = 5 ] && exit 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done
+          docker compose --profile core up -d --wait postgres
+      - name: go test на Postgres
+        working-directory: services/registry-go
+        run: |
+          pw="$(grep '^POSTGRES_PASSWORD=' ../../.env | cut -d= -f2-)"
+          export REGISTRY_TEST_DSN="postgres://postgres:${pw}@127.0.0.1:5432/postgres?sslmode=disable"
+          go test -race -count=1 -v -run '^TestPostgres' -coverpkg=./internal/repository,./internal/http,./internal/service ./cmd/registry
+      - name: Остановка
+        if: always()
+        run: docker compose --profile core down -v --remove-orphans
 
   python:
     name: python (pytest tests/)
@@ -158,10 +186,42 @@ jobs:
       # ТЗ §11.1: Kafka, SR, Postgres, Debezium, MinIO, ClickHouse, Spark; без Grafana, Prometheus, Airflow.
       - name: Сборка spark и подъём сервисов
         run: |
-          docker compose --profile core --profile spark build spark
+          retry() { for i in 1 2 3 4 5; do "$@" && return 0; [ "$i" = 5 ] && return 1; echo "retry $i (Docker Hub 429?)"; sleep $((i*30)); done; }
+          retry docker compose --profile core --profile spark pull postgres kafka schema-registry registry-init minio minio-init clickhouse
+          retry docker compose --profile core --profile spark build spark registry connect harvester
           docker compose --profile core up -d --wait postgres kafka schema-registry registry connect minio clickhouse
+          df -h / | tail -1
+      # Коннектор и таблицы ClickHouse: без них правки реестра не дойдут до v_projects_current.
+      - name: Инициализация CDC и ClickHouse
+        run: |
+          docker compose --profile core run --rm connect-init
+          docker compose --profile core run --rm ch-init
+      - name: Реестр (make seed) доходит до ClickHouse
+        run: |
+          make seed
+          q() { curl -sf --data-binary "$1" "http://127.0.0.1:8123/?database=scipulse"; }
+          for i in $(seq 1 60); do
+            got="$(q "SELECT concat(toString((SELECT count() FROM v_projects_current)),' ',toString((SELECT count() FROM v_repos_current)),' ',toString((SELECT count() FROM v_institutions_current)))")"
+            [ "$got" = "3 3 3" ] && break
+            sleep 2
+          done
+          echo "projects repos institutions: $got"
+          [ "$got" = "3 3 3" ]
+      - name: CDC, INSERT/UPDATE/DELETE и задержка (ТЗ §4.6)
+        run: python3 scripts/measure_cdc_latency.py --iterations 5 --timeout-seconds 30
       - name: make e2e
         run: make e2e
+      # Обе витрины заполнены, а связи статей с проектами появились благодаря реестру, пришедшему по CDC.
+      - name: Витрины gold не пустые
+        run: |
+          q() { curl -sf --data-binary "$1" "http://127.0.0.1:8123/?database=scipulse"; }
+          trends="$(q "SELECT count() FROM dm_research_trends")"
+          impact="$(q "SELECT count() FROM dm_hep_software_impact")"
+          linked="$(q "SELECT sum(linked_papers) FROM dm_hep_software_impact")"
+          dq="$(q "SELECT count() FROM v_dq_last_run WHERE success = 0 AND severity = 'error'")"
+          q "SELECT project_slug, month, linked_papers, top_institutions FROM dm_hep_software_impact ORDER BY ALL"
+          echo "trends: $trends; impact: $impact; linked papers: $linked; failed DQ errors: $dq"
+          [ "$trends" -gt 0 ] && [ "$impact" -gt 0 ] && [ "$linked" -gt 0 ] && [ "$dq" = "0" ]
       - name: Изоляция синтетики (статика и system.tables, NFR-8)
         run: python3 scripts/bench.py --isolation-only
       - name: Изоляция синтетики (SQL, 0 synthetic в gold)
