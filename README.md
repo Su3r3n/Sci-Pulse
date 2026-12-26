@@ -208,9 +208,11 @@ in `.env` to harvest the live APIs.
 
 - `make test` runs the Go tests and pytest. Live integration tests in `tests/integration` need `INTEGRATION=1` and a
   running stack.
-- [GitHub Actions](.github/workflows/ci.yml): `gofmt`, `go vet` and `go test -race` for four Go modules; pytest;
+- [GitHub Actions](.github/workflows/ci.yml): `gofmt`, `go vet` and `go test -race` for four Go modules; the registry
+  API against a real Postgres; pytest;
   Spark unit tests inside the Spark image; Avro compatibility of `contracts/*.avsc` against Schema Registry; Airflow
-  DAG import. The heavy end-to-end job runs on demand (`workflow_dispatch`).
+  DAG import. The heavy end-to-end job runs on demand (`workflow_dispatch`): it seeds the registry, checks that changes
+  reach ClickHouse through Debezium, runs the whole Spark chain and requires non-empty gold marts.
 
 ## Known limitations
 
